@@ -210,12 +210,18 @@ extension WidgetSnapshot {
     /// seconds during activity, unlike battery (~8 min) or connection flips (rare). Left ungated, the
     /// `model.$bpm` hook rewrote the shared snapshot + called `reloadAllTimelines()` on every tick (and,
     /// before the live-only fast path, also re-read the full Rest series). This caps HR-DRIVEN publishes
-    /// to one per `interval`, mirroring Android's `PushGate` 60 s `HR_REFRESH_MS` cadence. Only the bpm
+    /// to one per `interval`. It was Android's 60 s `PushGate` cadence until a real
+    /// install's strap log showed the cost: 253 reloads asked in 867 minutes, 101
+    /// offered, 7 admitted by iOS — a ~7% admission rate burning App-Group writes
+    /// for timelines WidgetKit mostly refused. 300 s keeps the live BPM glance
+    /// current to a few minutes (the score fields publish ungated on their own
+    /// low-frequency hooks, and BGProcessingTask + the timeline do the rest) at
+    /// one fifth of the asks. Only the bpm
     /// hook consults it; the low-frequency score/battery/connection/scenePhase publish sites stay ungated,
     /// exactly as before. `@MainActor` (the hook already runs there), so the timestamp needs no locking.
     @MainActor
     enum HRPublishThrottle {
-        static let interval: TimeInterval = 60
+        static let interval: TimeInterval = 300
         private static var lastPublishedAt: Date = .distantPast
         /// True (and stamps `now`) when at least `interval` has elapsed since the last HR-driven publish;
         /// false to skip this HR change. The first call always admits (`.distantPast`).

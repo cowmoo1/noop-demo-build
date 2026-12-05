@@ -792,7 +792,15 @@ final class IntelligenceEngine: ObservableObject {
                 // not another full-history repair (#2606). Its completion belongs to this pass.
                 let followUpDays = preserveUnscoredHistory ? 21 : maxDays
                 Task {
-                    await self.analyzeRecent(maxDays: followUpDays, force: true)
+                    // Fingerprint-gated: this pass just completed and advanced the
+                    // watermark to the fingerprint it scored against, so a queued forced
+                    // pass whose inputs did not move since is a pure repeat — on a heavy
+                    // install that repeat is a full 21-night pass chained straight behind
+                    // the one that just finished (the strap-log pattern this closes).
+                    // Data that landed DURING the pass moves the fingerprint past the
+                    // watermark, and the follow-up still runs in full.
+                    await self.analyzeRecent(maxDays: followUpDays, force: true,
+                                             skipIfUnchanged: true, triggerLabel: "forced-rearm")
                 }
             }
         }
@@ -1554,7 +1562,6 @@ final class IntelligenceEngine: ObservableObject {
                                                      hrvWindowDetail: dayStart == nowLocalMidnight,
                                                      deepHrvWindow: deepHrvWindow,
                                                      effortMethod: effortMethodGlobal)
-                dayScoreSeconds += Date().timeIntervalSince(tScore0)
                 // #195: whole-night HRV cleaning-pipeline summary for the always-on strap log, so a "reads ~2x
                 // too high" report is triageable without the HRV test mode: RMSSD vs SDNN (rmssd >> sdnn =
                 // beat-to-beat jitter surviving the ectopic filter, not real HRV), meanNN as an HR sanity-check,
@@ -1840,6 +1847,13 @@ final class IntelligenceEngine: ObservableObject {
                                    hrvOverCounted: hrvOverCounted,
                                    primarySessionRHR: primarySessionRHR,
                                    primarySessionRHRCoverage: primarySessionRHRCoverage)
+                // Score tally closes HERE, after the per-day diagnostic block that
+                // follows analyzeDay (HRV coverage/dedup diagnostics, RHR/resp lines,
+                // shadow metrics). Banking it immediately after analyzeDay left that
+                // whole block untimed, so a pass could report prep+score of ~10 s
+                // against a several-hundred-second elapsed with no tally line owning
+                // the difference — the exact gap a heavy install's strap log showed.
+                dayScoreSeconds += Date().timeIntervalSince(tScore0)
                 // #1005: cache this freshly-scored scan under its per-day key (only when the day was
                 // cache-eligible this pass, i.e. a registered WHOOP owner with no trace active). Reused
                 // days `continue`d above and never reach here, so the cache only ever holds fresh scans.

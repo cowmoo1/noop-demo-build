@@ -298,7 +298,8 @@ struct StrandiOSApp: App {
                 // widget's HR froze at the last foreground snapshot for the rest of the session. UNLIKE
                 // battery/connection, HR is HIGH-frequency (the smoothed median moves every few seconds
                 // under activity), so — unlike the ungated hooks above — this one is throttled through
-                // `HRPublishThrottle` (60 s, mirroring Android's PushGate HR cadence). `publishLive` then
+                // `HRPublishThrottle` (300 s; raised from Android's 60 s PushGate cadence after
+                // a real install asked WidgetKit 253 times in 867 minutes and iOS admitted 7). `publishLive` then
                 // updates the saved live fields without re-reading the full Rest series, while the throttle
                 // still bounds the App-Group writes + WidgetKit timeline reloads.
                 .onReceive(model.$bpm.dropFirst()) { _ in
