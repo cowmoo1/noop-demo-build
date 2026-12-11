@@ -46,6 +46,10 @@ final class IntelligenceEngine: ObservableObject {
     /// `defer` re-invokes `analyzeRecent(force: true)` ONCE when it clears. A single re-arm (the flag is
     /// cleared BEFORE the re-invoke) bounds it to one extra pass , no recompute storm.
     private var pendingForcedRescore = false
+    /// True while every forced call queued behind the running pass was a post-offload one (`skipIfUnchanged`).
+    /// Only then may the follow-up be fingerprint-gated: an edit/import/recalibrate re-score changes scores
+    /// WITHOUT moving the HR fingerprint, so it must always run in full.
+    private var pendingRearmGated = true
     /// Uptime the pass holding `computing` started at, and how many days it covers; nil when none is running.
     private var runningPassStart: UInt64?
     private var runningPassDays = 0
@@ -773,6 +777,8 @@ final class IntelligenceEngine: ObservableObject {
                     let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
                     diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
                 }
+                if !pendingForcedRescore { pendingRearmGated = true }
+                pendingRearmGated = pendingRearmGated && skipIfUnchanged
                 pendingForcedRescore = true
             }
             return
@@ -788,6 +794,8 @@ final class IntelligenceEngine: ObservableObject {
             runningPassStart = nil
             if pendingForcedRescore {
                 pendingForcedRescore = false
+                let gatedRearm = pendingRearmGated
+                pendingRearmGated = true
                 // A forced update queued during the upgrade repair owes a normal recent pass,
                 // not another full-history repair (#2606). Its completion belongs to this pass.
                 let followUpDays = preserveUnscoredHistory ? 21 : maxDays
@@ -800,7 +808,8 @@ final class IntelligenceEngine: ObservableObject {
                     // Data that landed DURING the pass moves the fingerprint past the
                     // watermark, and the follow-up still runs in full.
                     await self.analyzeRecent(maxDays: followUpDays, force: true,
-                                             skipIfUnchanged: true, triggerLabel: "forced-rearm")
+                                             skipIfUnchanged: gatedRearm,
+                                             triggerLabel: gatedRearm ? "forced-rearm" : nil)
                 }
             }
         }
@@ -2999,6 +3008,7 @@ final class IntelligenceEngine: ObservableObject {
             // matching the Android one-re-pass bound; the budget restores once a pass heals nothing.
             if !healRearmedThisCycle {
                 healRearmedThisCycle = true
+                pendingRearmGated = false
                 pendingForcedRescore = true
             }
         } else {
