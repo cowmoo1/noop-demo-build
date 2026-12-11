@@ -634,9 +634,14 @@ public final class LiveState: ObservableObject {
 
     public init() {}
 
+    /// Set while a second strap is being collected: its charge must not drive the main strap's readout,
+    /// runtime estimate or low-battery alerts.
+    var batteryReadingsMuted = false
+
     /// Single funnel for battery readings — updates the published value AND notifies the hook,
     /// so both write sites (FrameRouter, BLEManager) drive the alert monitor identically.
     public func setBattery(_ pct: Double) {
+        guard !batteryReadingsMuted else { return }
         batteryPct = pct
         bankBatterySample(pct)
         onBatteryUpdate?(pct)

@@ -374,6 +374,16 @@ final class Collector {
         }
     }
 
+    /// Throw away anything still buffered. Used when the link moves to a different strap, so one
+    /// strap's readings are never stored under the other's id. Flush first to keep what can be kept.
+    func discardPending() {
+        buffer.removeAll()
+        stdHR.removeAll()
+        stdRR.removeAll()
+        stdContact.removeAll()
+        lastStdContact = nil
+    }
+
     // MARK: - On-demand raw capture
 
     /// Open a bounded raw-capture window so the next flushes persist raw even with the global

@@ -972,6 +972,12 @@ public final class BLEManager: NSObject, ObservableObject {
     /// (`scanForWhoops()`) then off (`stopWhoopScan()`). Default false leaves the auto-connect path
     /// untouched. Must never overlap the normal connect flow (the wizard owns the central while true).
     private var isPresentingScan = false
+    var isPresentingStrapScan: Bool { isPresentingScan }
+    /// True while `SecondStrapCollector` has the link on a strap other than the active one. Everything
+    /// that assumes "the connected strap is the active device" must stand down while this is set.
+    private(set) var visitingSecondStrap = false
+    private var visitSaved: (lastConnected: String?, lastBonded: UUID?,
+                             lastSyncedAt: TimeInterval?, globalLastSync: Any?)?
     /// The CBPeripheral.identifier.uuidString of the WHOOP we most recently CONNECTED to (`didConnect`).
     /// Published so the app/AppModel can persist it onto the active registry device
     /// (`registry.setPeripheralId`) — letting "my-whoop" adopt its strap's id on first connect and a
@@ -5331,6 +5337,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// #1193: a 4.0 hello serial arrived. Adopt only on the SECOND sighting of the same value — see
     /// `harvardSerialCandidate` for why a single sighting is not enough to act on destructively.
     private func noteHarvardSerial(_ serial: String) {
+        guard !visitingSecondStrap else { return }
         // Do NOT advance the gate before the store exists. The gate confirms EXACTLY ONCE, so a
         // confirmation raised while `adoptWhoopSerialIdentity` would bail is not deferred, it is lost for
         // the lifetime of the process — every later sighting returns nil because the value is already
@@ -5361,7 +5368,9 @@ public final class BLEManager: NSObject, ObservableObject {
     /// leaves the strap on its existing id: adopting onto a junk id would migrate every device-scoped row
     /// onto a garbage key, which is worse than not adopting.
     private func adoptWhoopSerialIdentity() {
-        guard let rs = registryStore,
+        // Adoption moves the ACTIVE strap's history onto the connected strap's serial.
+        guard !visitingSecondStrap,
+              let rs = registryStore,
               let serialId = WhoopSerialIdentity.adoptedId(serial: adoptableSerial),
               let active = try? rs.all().first(where: { $0.status == .active }),
               WhoopSerialIdentity.mayAdopt(currentId: active.id),
@@ -5667,6 +5676,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// owns the concrete store) hops onto a @MainActor Task, then the gated buzz + state save run back on
     /// the main actor. Haptic firing can't be verified in the simulator — test on-device.
     private func maybeBuzzInactivity() {
+        guard !visitingSecondStrap else { return }
         guard InactivityPrefs.isEnabled() else { return }   // cheap pre-check before any DB read
         Task { @MainActor in
             let nowSec = Int(Date().timeIntervalSince1970)
@@ -5916,7 +5926,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // #716: the seeded "my-whoop" device has model "WHOOP" (no generation). Once a live scan
         // confirms which service family the strap advertises, stamp the correct model so
         // forRegistryModel returns the right DeviceFamily (fixes skin-temp ADC scale + display).
-        if !modelStamped, let rs = registryStore,
+        if !modelStamped, !visitingSecondStrap, let rs = registryStore,
            let stale = try? rs.all().first(where: { $0.status == .active && $0.model == "WHOOP" }) {
             let correct = selectedModel == .whoop4 ? "WHOOP 4.0" : "WHOOP 5.0 / MG"
             try? rs.setModel(stale.id, model: correct)
@@ -6857,7 +6867,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
             // it). Count consecutive refusals on the PINNED peripheral; after `pinBondRefusalLimit`, hand
             // the pin off to the live-bonding strap so the registry re-adopts it (handoff republishes the
             // working uuid on the connectedPeripheralUUID seam SourceCoordinator already observes).
-            if insufficient, !didBond,
+            if insufficient, !didBond, !visitingSecondStrap,
                let pinned = preferredPeripheralUUID, peripheral.identifier == pinned {
                 pinnedBondRefusals += 1
                 if pinnedBondRefusals >= pinBondRefusalLimit,
@@ -7673,5 +7683,93 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                 maybeSignalConnectSettled()
             }
         }
+    }
+}
+
+// MARK: - Second strap visits
+
+extension BLEManager {
+    /// Move the link from the main strap to another paired strap, leaving the active device unchanged.
+    /// Returns false if the visit was abandoned before the connect was issued.
+    func beginStrapVisit(peripheralId: String, deviceId: String, model: WhoopModel) async -> Bool {
+        guard !visitingSecondStrap, !backfilling, !isPresentingScan else { return false }
+        let defaults = UserDefaults.standard
+        visitSaved = (defaults.string(forKey: Self.lastConnectedPeripheralKey), lastBondedPeripheralUUID,
+                      state.lastSyncedAt, defaults.object(forKey: "lastSyncedAt"))
+        visitingSecondStrap = true
+        state.batteryReadingsMuted = true
+        guard await releaseLinkForVisit() else { return false }
+        resetPerStrapState()
+        setPreferredPeripheral(peripheralId)
+        setActiveDeviceId(deviceId)
+        armPendingManualSync()
+        log("Second strap: connecting to collect its stored history")
+        connectFromSystem(model: model)
+        return true
+    }
+
+    /// Finish a visit and go back to the main strap.
+    func endStrapVisit(peripheralId: String, deviceId: String, model: WhoopModel) async {
+        guard visitingSecondStrap, await releaseLinkForVisit() else { return }
+        closeStrapVisit()
+        reconnectMainStrap(peripheralId: peripheralId, deviceId: deviceId, model: model)
+    }
+
+    /// Same, without waiting: for when iOS is about to suspend the app.
+    func returnFromStrapVisitNow(peripheralId: String, deviceId: String, model: WhoopModel) {
+        guard visitingSecondStrap else { return }
+        abandonStrapVisit()
+        reconnectMainStrap(peripheralId: peripheralId, deviceId: deviceId, model: model)
+    }
+
+    /// Drop a visit because something else is now deciding which strap to use. No-op otherwise.
+    func abandonStrapVisit() {
+        guard visitingSecondStrap else { return }
+        prepareForModelSwitch()
+        closeStrapVisit()
+    }
+
+    /// Save what is buffered under the current strap's id, then disconnect and let the callbacks land.
+    private func releaseLinkForVisit() async -> Bool {
+        await collector?.flushStandardHR()
+        await collector?.flush()
+        guard visitingSecondStrap else { return false }
+        prepareForModelSwitch()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        return visitingSecondStrap
+    }
+
+    private func reconnectMainStrap(peripheralId: String, deviceId: String, model: WhoopModel) {
+        setPreferredPeripheral(peripheralId)
+        setActiveDeviceId(deviceId)
+        armPendingManualSync()   // pick up what the main strap stored while we were away
+        log("Second strap: done, reconnecting to the main strap")
+        connectFromSystem(model: model)
+    }
+
+    private func closeStrapVisit() {
+        resetPerStrapState()
+        if let saved = visitSaved {
+            let defaults = UserDefaults.standard
+            defaults.set(saved.lastConnected, forKey: Self.lastConnectedPeripheralKey)
+            defaults.set(saved.globalLastSync, forKey: "lastSyncedAt")
+            lastBondedPeripheralUUID = saved.lastBonded
+            state.lastSyncedAt = saved.lastSyncedAt
+        }
+        visitSaved = nil
+        state.batteryReadingsMuted = false
+        visitingSecondStrap = false
+    }
+
+    /// Clock correlation, buffered frames and serial sightings belong to one physical strap.
+    private func resetPerStrapState() {
+        collector?.discardPending()
+        clockRef = nil
+        collector?.clockRef = nil
+        backfiller?.clockRef = nil
+        strapNewestTs = nil
+        disSerial = nil
+        harvardSerialGate = RepeatedSerialGate()
+        harvardSerialConfirmed = nil
     }
 }

@@ -158,6 +158,7 @@ private struct DevicesContent: View {
             // option for a user with two straps (e.g. a 4.0 + a 5/MG). Shown only with 2+ straps, so it
             // auto-collapses when one is forgotten. Reuses the existing active-strap confirmation.
             if activeDevices.count > 1 { strapSwitcher }
+            if let second = model.secondStrap, !second.others.isEmpty { SecondStrapCard(collector: second) }
             ForEach(Array(activeDevices.enumerated()), id: \.element.id) { idx, device in
                 // Shared read-only probe gate (Test Centre → Connection + a live WHOOP), hoisted so the two
                 // probe closures below don't each re-inline a 4-term && chain — which tips the iOS Swift
@@ -1861,3 +1862,42 @@ struct BondRefusedDemoScreen: View {
         .preferredColorScheme(.dark)
 }
 #endif
+
+// MARK: - Second strap collection
+
+private struct SecondStrapCard: View {
+    @ObservedObject var collector: SecondStrapCollector
+
+    var body: some View {
+        NoopCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: $collector.enabled) {
+                    Text("Collect from your other strap")
+                        .font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
+                }
+                .tint(StrandPalette.accent)
+                Text("Every few hours NOOP steps over to it, saves what it has stored, and comes back. Your main strap stays main.")
+                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(collector.others, id: \.id) { strap in
+                    HStack {
+                        Text(strap.displayName).font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
+                        Spacer(minLength: 8)
+                        if let date = collector.lastCollected(strap.id) {
+                            Text("Collected \(date, format: .dateTime.month().day().hour().minute())")
+                        } else {
+                            Text("Not collected yet")
+                        }
+                    }
+                    .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                }
+                if let status = collector.activity ?? collector.message {
+                    Text(status).font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                }
+                Button("Collect now") { collector.collectNow() }
+                    .font(StrandFont.subhead)
+                    .disabled(collector.activity != nil)
+            }
+        }
+    }
+}

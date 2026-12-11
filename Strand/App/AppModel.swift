@@ -74,6 +74,8 @@ final class AppModel: ObservableObject {
     /// `@Published` so the Devices screen re-renders the moment the registry is wired in (it observes
     /// `model.deviceRegistry`); nested `registry.$devices` changes are observed by the screen directly.
     @Published private(set) var deviceRegistry: DeviceRegistry?
+    /// Collects stored history from paired WHOOPs other than the active one.
+    @Published private(set) var secondStrap: SecondStrapCollector?
     /// Runs exactly one device's live BLE at a time. DORMANT whenever WHOOP is active (the default and
     /// every no-strap case): it only acts when a non-WHOOP generic strap becomes the active device,
     /// pausing WHOOP and running the isolated `StandardHRSource`. nil until wired (post store-open).
@@ -310,7 +312,7 @@ final class AppModel: ObservableObject {
         // Re-arm the next day's firmware alarm the moment the strap reports it fired (if/when the
         // firmware pushes STRAP_DRIVEN_ALARM_EXECUTED). Gated on enabled inside applySmartAlarm.
         live.onSmartAlarmFired = { [weak self] in
-            guard let self, self.behavior.smartAlarmEnabled else { return }
+            guard let self, self.behavior.smartAlarmEnabled, !self.ble.visitingSecondStrap else { return }
             // PR #577 (iOS): mirror the strap's wake buzz to a local notification so a phone-in-pocket
             // user still gets woken; no-op on macOS / when wrist alerts are off.
             AppModel.postSmartAlarm()
@@ -632,13 +634,23 @@ final class AppModel: ObservableObject {
             // never stop a live WHOOP. `stopWhoop` alone was edge-triggered: it dropped the link once and
             // nothing stopped `poweredOn` / state restoration / the standing connect bringing it back.
             startWhoop: { [weak self] in self?.ble.setWhoopIsActiveDevice(true); self?.scan() },
-            stopWhoop: { [weak self] in self?.ble.setWhoopIsActiveDevice(false); self?.disconnect() },
+            stopWhoop: { [weak self] in
+                self?.ble.abandonStrapVisit()
+                self?.ble.setWhoopIsActiveDevice(false)
+                self?.disconnect()
+            },
             // WHOOP targeting hooks , thin wrappers over BLEManager's existing additive setters, so the
             // coordinator never references BLEManager directly (mirrors the start/stop injection). On the
             // single-WHOOP path these are setPreferredPeripheral(nil) and (no setActiveDeviceId call),
             // i.e. the BLE engine's defaults , no behaviour change.
-            setWhoopPreferredPeripheral: { [weak self] uuid in self?.ble.setPreferredPeripheral(uuid) },
-            setWhoopActiveDeviceId: { [weak self] id in self?.ble.setActiveDeviceId(id) },
+            setWhoopPreferredPeripheral: { [weak self] uuid in
+                self?.ble.abandonStrapVisit()
+                self?.ble.setPreferredPeripheral(uuid)
+            },
+            setWhoopActiveDeviceId: { [weak self] id in
+                self?.ble.abandonStrapVisit()
+                self?.ble.setActiveDeviceId(id)
+            },
             // The engine's last-connected WHOOP uuid drives first-connect identity adoption.
             connectedPeripheralUUID: ble.$connectedPeripheralUUID.eraseToAnyPublisher(),
             // Generic-HR connect lifecycle → the SAME strap log BLEManager writes to (`live.append(log:)`),
@@ -657,6 +669,10 @@ final class AppModel: ObservableObject {
             registry?.setActive(serialId)
         }
         self.sourceCoordinator = coordinator
+        let second = SecondStrapCollector(ble: ble, live: live, registry: registry,
+                                          isBusy: { [weak self] in self?.activeWorkout != nil })
+        second.start()
+        self.secondStrap = second
         bindOuraFeatureStatusMirror()
         // #814 READ SPINE (HIGH-1): drive the read side off the registry's `activeDeviceId` for the WHOLE
         // session, exactly as SourceCoordinator drives the WRITE side off the SAME publisher. A Devices-
@@ -1148,7 +1164,7 @@ final class AppModel: ObservableObject {
 
     /// Whether the encrypted channel is up so a confirming buzz can actually fire (the command
     /// characteristic is gated on bond; an un-encrypted live-HR-only link can't buzz).
-    private var canBuzz: Bool { live.bonded && live.encryptedBond }
+    private var canBuzz: Bool { live.bonded && live.encryptedBond && !ble.visitingSecondStrap }
 
     /// Start scanning for the strap. When no model is given, use the one the user
     /// picked (persisted under "selectedWhoopModel"), so every scan entry point ,
@@ -1159,7 +1175,10 @@ final class AppModel: ObservableObject {
             ?? .whoop4
         ble.connect(model: chosen)
     }
-    func disconnect() { ble.disconnect() }
+    func disconnect() {
+        ble.abandonStrapVisit()
+        ble.disconnect()
+    }
     /// Restart the connected strap (user-initiated, confirmation-gated in DevicesView). Non-destructive —
     /// the strap keeps its data and re-advertises after boot; NOOP auto-reconnects. See BLEManager.rebootStrap().
     func rebootStrap() { ble.rebootStrap() }
@@ -1694,6 +1713,8 @@ final class AppModel: ObservableObject {
     }
 
     func applySmartAlarm() {
+        // Never arm or disarm the second strap; the main strap re-applies this when it reconnects.
+        guard !ble.visitingSecondStrap else { return }
         let overrides = WindDownNudge.perDayWakeOverrides
         guard behavior.smartAlarmEnabled else {
             ble.disableStrapAlarm()
@@ -1793,6 +1814,7 @@ final class AppModel: ObservableObject {
     var strapDoubleTapOverride: (@MainActor () -> Void)?
 
     private func handleDoubleTap() {
+        guard !ble.visitingSecondStrap else { return }
         let now = Date()
         let since = now.timeIntervalSince(lastDoubleTapAt)
         guard since > 1.2 else {   // debounce repeats
@@ -1878,6 +1900,7 @@ final class AppModel: ObservableObject {
     }
 
     private func handleWristChange(_ worn: Bool) {
+        guard !ble.visitingSecondStrap else { return }
         if worn {
             if !behavior.wristOnShortcut.isEmpty { MacActions.runShortcut(behavior.wristOnShortcut) }
         } else {
