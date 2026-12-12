@@ -1251,6 +1251,19 @@ final class IntelligenceEngine: ObservableObject {
                 // baselines1/toggles) already dropped the whole cache above on change. A miss falls straight
                 // through to the identical full path.
                 var dayCacheKey: String? = nil
+                // The other WHOOP straps fill minutes the day's owner never recorded. Their fingerprints
+                // join the cache key so late-arriving second-strap data re-scores the day.
+                let gapFillIds: [String] = DeviceFamily.forRegistryDevice(
+                        model: regDevices.first(where: { $0.id == owner })?.model,
+                        brand: regDevices.first(where: { $0.id == owner })?.brand) == nil ? [] :
+                    regDevices.filter {
+                        $0.id != owner && DeviceFamily.forRegistryDevice(model: $0.model, brand: $0.brand) != nil
+                    }.map { $0.id }.sorted()
+                var gapFillKey = ""
+                for id in gapFillIds {
+                    let fp = (try? await store.hrFingerprint(deviceId: id, from: from, to: to)) ?? (count: 0, maxTs: 0)
+                    if fp.count > 0 { gapFillKey += "|fill:\(id):\(fp.count):\(fp.maxTs)" }
+                }
                 if dayCacheEligible,
                    let ownerFamily = DeviceFamily.forRegistryDevice(
                         model: regDevices.first(where: { $0.id == owner })?.model,
@@ -1281,7 +1294,7 @@ final class IntelligenceEngine: ObservableObject {
                             // watermark gate above, never this one. Both reads are index-only aggregates
                             // over the same `(deviceId, ts)` keys; a miss costs the 7 full stream reads
                             // this gate exists to skip.
-                            streams: streamFp + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)",
+                            streams: streamFp + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)" + gapFillKey,
                             // #1575: `hrvTraceActive &&` matters. With the HRV trace OFF no detail
                             // line is ever produced, so the flag describes nothing — but it would still
                             // flip at midnight and invalidate yesterday, charging EVERY user an extra
@@ -1312,7 +1325,16 @@ final class IntelligenceEngine: ObservableObject {
                 // what decides whether narrowing the read windows is worth building at all. Measured, not
                 // guessed, for the same reason the day-cache duration is.
                 let tPrep0 = Date()
-                let hr = await hrWindow.rows(owner: owner, from: from, to: to)
+                var hrLists = [await hrWindow.rows(owner: owner, from: from, to: to)]
+                for id in gapFillIds {
+                    hrLists.append((try? await store.hrSamples(deviceId: id, from: from, to: to,
+                                                               limit: StreamReadCap.hr)) ?? [])
+                }
+                let hr = StreamGapFill.fill(hrLists) { $0.ts }
+                if hr.count > hrLists[0].count {
+                    diagnosticSink?("gapFill day=\(day) hr owner=\(hrLists[0].count) "
+                        + "added=\(hr.count - hrLists[0].count) from other straps", nil)
+                }
                 guard hr.count >= IntelligenceEngine.minHrSamples else {
                     // This day still paid for its read; count it, or the tally under-reports exactly the
                     // sparse-history installs where reads dominate most.
@@ -1340,8 +1362,13 @@ final class IntelligenceEngine: ObservableObject {
                                                              limit: 200_000)) ?? []
                 let resp = OuraRespScale.forScoring(respRows, deviceId: owner)
                 let vendorResp = OuraRespScale.forVendorRate(respRows, deviceId: owner)
-                let grav = (try? await store.gravitySamples(deviceId: owner, from: from, to: to,
-                                                            limit: StreamReadCap.gravity)) ?? []
+                var gravLists = [(try? await store.gravitySamples(deviceId: owner, from: from, to: to,
+                                                                  limit: StreamReadCap.gravity)) ?? []]
+                for id in gapFillIds {
+                    gravLists.append((try? await store.gravitySamples(deviceId: id, from: from, to: to,
+                                                                      limit: StreamReadCap.gravity)) ?? [])
+                }
+                let grav = StreamGapFill.fill(gravLists) { $0.ts }
                 let steps = (try? await store.stepSamples(deviceId: owner, from: from, to: to, limit: 200_000)) ?? []
                 let skin = (try? await store.skinTempSamples(deviceId: owner, from: from, to: to, limit: StreamReadCap.skin)) ?? []
                 // #93: WHOOP 4.0 raw SpO2 PPG samples for the night; analyzeDay banks the nightly red/IR ADC
@@ -2991,6 +3018,19 @@ final class IntelligenceEngine: ObservableObject {
                 }
             }
             healDropped.append(contentsOf: sweep.dropped)
+        }
+        // Remove already-stored computed blocks that are quiet wakefulness rather than sleep. A rescore
+        // only upserts, so without this an old false daytime "sleep" stays forever. Edited rows stay.
+        let banked = (try? await store.sleepSessions(deviceId: computedId, from: windowStart - 86_400,
+                                                     to: now, limit: 4000)) ?? []
+        let references = banked.map { (start: $0.effectiveStartTs, end: $0.endTs, restingHR: $0.restingHr) }
+        for s in banked where !s.userEdited
+            && (oldestDay...newestDay).contains(AnalyticsEngine.dayString(s.endTs, offsetSec: tzOffset))
+            && SleepStager.isImplausibleShortBlock(start: s.startTs, end: s.endTs, restingHR: s.restingHr,
+                                                   references: references) {
+            _ = try? await store.deleteSleepSession(deviceId: computedId, startTs: s.startTs)
+            diagnosticSink?("sleep cleanup: removed short block min=\((s.endTs - s.startTs) / 60) "
+                + "with a waking heart rate", nil)
         }
         // #1284: log the sweep ALWAYS, even at zero removals — a heal that collapsed rows was previously
         // silent (the line below only fired on a non-empty drop), so from the strap log alone it was

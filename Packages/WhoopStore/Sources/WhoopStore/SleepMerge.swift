@@ -59,6 +59,21 @@ public enum SleepMerge {
         return out.sorted { $0.startTs < $1.startTs }
     }
 
+    /// Add sessions from a second-choice source (a Garmin import) only where `kept` has nothing
+    /// overlapping. The source's own overlapping copies collapse to the longest one.
+    public static func fill(kept: [CachedSleepSession],
+                            fallback: [CachedSleepSession]) -> [CachedSleepSession] {
+        var out = kept
+        let longestFirst = fallback.sorted {
+            ($0.endTs - $0.effectiveStartTs, $1.startTs) > ($1.endTs - $1.effectiveStartTs, $0.startTs)
+        }
+        for s in longestFirst
+        where !out.contains(where: { s.effectiveStartTs < $0.endTs && $0.effectiveStartTs < s.endTs }) {
+            out.append(s)
+        }
+        return out.sorted { $0.startTs < $1.startTs }
+    }
+
     /// True when the session carries a non-empty stage payload; nil, "", and "[]" carry none.
     static func hasStages(_ s: CachedSleepSession) -> Bool {
         guard let json = s.stagesJSON?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }

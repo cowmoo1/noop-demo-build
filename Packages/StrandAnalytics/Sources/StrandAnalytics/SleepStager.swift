@@ -176,6 +176,30 @@ public enum SleepStager {
     /// strong, honest anchor; a residual-stillness false nap reads "still"/"up", not "asleep". ≥0.6 keeps
     /// this conservative. (H8 consume)
     public static let morningReonsetBandAsleepFrac: Double = 0.6
+    // MARK: - Short blocks with a waking heart rate
+
+    /// A block at least this long is trusted as a real sleep and used as the heart-rate reference.
+    public static let referenceSleepMinutes: Int = 240
+    /// A shorter block whose resting HR exceeds the reference's by this factor is quiet wakefulness.
+    public static let shortBlockRestingHRMult: Double = 1.15
+
+    /// True when a short block, separate from every long sleep nearby, has too high a resting HR to be
+    /// sleep. With no long sleep to compare against, or no resting HR, the block is kept.
+    public static func isImplausibleShortBlock(start: Int, end: Int, restingHR: Int?,
+                                               references: [(start: Int, end: Int, restingHR: Int?)]) -> Bool {
+        guard end - start < referenceSleepMinutes * 60, let hr = restingHR else { return false }
+        var nearest: (gap: Int, hr: Int)?
+        for r in references where r.end - r.start >= referenceSleepMinutes * 60 {
+            let gap = max(0, max(r.start - end, start - r.end))
+            // Touching a long sleep makes this part of the same night.
+            if gap <= nightContinuationGapMin * 60 { return false }
+            guard gap <= secondsPerDay, let refHR = r.restingHR else { continue }
+            if nearest == nil || gap < nearest!.gap { nearest = (gap, refHR) }
+        }
+        guard let ref = nearest else { return false }
+        return Double(hr) > Double(ref.hr) * shortBlockRestingHRMult
+    }
+
     /// Seconds in a calendar day (for local-hour-of-day arithmetic).
     static let secondsPerDay: Int = 86_400
     /// Floor on the rolling-window size in samples.
@@ -1622,6 +1646,16 @@ public enum SleepStager {
             chainPrevEnd = p.end
         }
         sessions.sort { $0.start < $1.start }
+        let references = sessions.map { (start: $0.start, end: $0.end, restingHR: $0.restingHR) }
+        sessions.removeAll {
+            let drop = isImplausibleShortBlock(start: $0.start, end: $0.end, restingHR: $0.restingHR,
+                                               references: references)
+            if drop {
+                traceSink?("sleep-detect: dropped short block min=\(($0.end - $0.start) / 60) "
+                    + "restingHR=\($0.restingHR ?? 0) (waking heart rate)")
+            }
+            return drop
+        }
         // #737 follow-up: one glanceable line summarising the whole detection pass. A large
         // `detectedSpanMin` with most runs `droppedMinSleep` and a small `survivingSpanMin` is exactly
         // the "slept ~8h, only ~1h confirmed" fragmentation the field reports describe — this makes it
