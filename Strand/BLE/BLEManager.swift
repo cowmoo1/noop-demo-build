@@ -2534,6 +2534,22 @@ public final class BLEManager: NSObject, ObservableObject {
         // the other state mutations (e.g. lastSyncedAt in exitBackfilling). NOT historicalAckLogCounter
         // — that's a puffin-write log throttle that never increments on WHOOP 4.
         state.syncChunksThisSession += 1
+        recordLoadReceipt()
+    }
+
+    /// Rows of the current session already counted into the load receipt.
+    private var receiptRowsCounted = 0
+
+    /// Saved on every acknowledged chunk, so a sync cut short by a timeout or a disconnect still counts.
+    private func recordLoadReceipt() {
+        guard let id = peripheral?.identifier.uuidString, let backfiller else { return }
+        let rows = backfiller.sessionRowsPersisted
+        let receipt = StrapLoadReceipt.adding(to: StrapLoadReceipt.load(peripheralId: id),
+                                              newReadings: max(0, rows - receiptRowsCounted),
+                                              through: backfiller.sessionNewestSavedTs,
+                                              now: Date())
+        receiptRowsCounted = rows
+        receipt.save(peripheralId: id)
     }
 
     // MARK: Backfill helpers
@@ -2595,6 +2611,7 @@ public final class BLEManager: NSObject, ObservableObject {
         backfilling = true
         state.backfilling = true
         state.syncChunksThisSession = 0
+        receiptRowsCounted = 0
         state.rejectedFramesThisSession = 0
         state.rejectedFramesUnarchived = 0
         state.decodedChunksThisSession = 0
@@ -3012,6 +3029,21 @@ public final class BLEManager: NSObject, ObservableObject {
                 // was already computed above for the 5/MG path and simply never consulted here.
                 state.lastSyncError = BLEManager.timeoutSyncError(futureClockBanner: futureClockBanner,
                                                                   bankedThisOffload: bankedThisOffload)
+            }
+            // A WHOOP 4.0 often ends a full, successful load on the idle timeout. New rows landed, so
+            // remember it as a sync instead of leaving the screen on an older time or "never".
+            if persistedSensorRows {
+                let now = Date().timeIntervalSince1970
+                state.lastSyncedAt = now
+                let id = peripheral?.identifier.uuidString
+                if let key = LastSyncAttribution.prefKey(peripheralId: id) {
+                    UserDefaults.standard.set(now, forKey: key)
+                }
+                if let key = LastSyncAttribution.writeHealthPrefKey(peripheralId: id, kind: "lastWriteOkAt") {
+                    UserDefaults.standard.set(now, forKey: key)
+                }
+                UserDefaults.standard.set(now, forKey: "lastSyncedAt")
+                UserDefaults.standard.set(now, forKey: "sync.lastWriteOkAt")
             }
         }
         checkStrapLiveness()         // safety-net: strap ahead of us AND our frontier frozen ⇒ stuck?

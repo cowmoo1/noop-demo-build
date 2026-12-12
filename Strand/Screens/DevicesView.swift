@@ -1891,6 +1891,13 @@ private struct SecondStrapCard: View {
                     }
                     .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                 }
+                ForEach(([collector.mainStrap].compactMap { $0 }) + collector.others, id: \.id) { strap in
+                    if let id = strap.peripheralId, let receipt = StrapLoadReceipt.load(peripheralId: id) {
+                        Text(verbatim: "\(strap.displayName). \(receipt.summary)")
+                            .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let status = collector.activity ?? collector.message {
                     Text(status).font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                 }

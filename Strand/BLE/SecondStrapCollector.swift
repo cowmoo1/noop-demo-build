@@ -30,6 +30,46 @@ enum SecondStrapPolicy {
     }
 }
 
+/// What one strap last handed over, kept on the phone so it survives app restarts.
+struct StrapLoadReceipt: Codable, Equatable {
+    var at: Date
+    var pieces: Int
+    var newReadings: Int
+    /// Newest strap timestamp ever stored from this strap (unix seconds).
+    var through: Int?
+
+    /// Chunks closer together than this belong to the same load.
+    static let sameLoadGap: TimeInterval = 10 * 60
+
+    /// The receipt after one more chunk.
+    static func adding(to old: StrapLoadReceipt?, newReadings: Int, through: Int?, now: Date) -> StrapLoadReceipt {
+        let same = old.map { now.timeIntervalSince($0.at) < sameLoadGap } ?? false
+        return StrapLoadReceipt(at: now,
+                                pieces: (same ? old?.pieces ?? 0 : 0) + 1,
+                                newReadings: (same ? old?.newReadings ?? 0 : 0) + newReadings,
+                                through: [old?.through, through].compactMap { $0 }.max())
+    }
+
+    var summary: String {
+        let time = Date.FormatStyle().month().day().hour().minute()
+        var text = "Last load \(at.formatted(time)): \(pieces) pieces, \(newReadings) new readings"
+        if let through {
+            text += ". Saved up to \(Date(timeIntervalSince1970: TimeInterval(through)).formatted(time))"
+        }
+        return text
+    }
+
+    private static func key(_ peripheralId: String) -> String { "strapLoadReceipt.\(peripheralId.uppercased())" }
+
+    static func load(peripheralId: String, from defaults: UserDefaults = .standard) -> StrapLoadReceipt? {
+        defaults.data(forKey: key(peripheralId)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    func save(peripheralId: String, to defaults: UserDefaults = .standard) {
+        defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(peripheralId))
+    }
+}
+
 /// Collects the stored history of every paired WHOOP that is NOT the active one.
 ///
 /// NOOP drives one live strap at a time, so this takes turns: when the main strap is connected and idle,
@@ -97,7 +137,7 @@ final class SecondStrapCollector: ObservableObject {
         UserDefaults.standard.object(forKey: Self.collectedKey(id)) as? Date
     }
 
-    private var mainStrap: PairedDevice? {
+    var mainStrap: PairedDevice? {
         registry.devices.first {
             $0.id == registry.activeDeviceId && SourceCoordinator.isWhoop($0) && $0.peripheralId != nil
         }
@@ -234,6 +274,8 @@ final class SecondStrapCollector: ObservableObject {
         }
 
         let interrupted = !ble.visitingSecondStrap
+        // Still loading when time ran out: there is more on the strap, so come back soon.
+        if live.backfilling { completed = false }
         await ble.endStrapVisit(peripheralId: mainUUID, deviceId: main.id, model: Self.model(of: main))
 
         if completed {
