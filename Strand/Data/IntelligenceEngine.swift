@@ -1332,8 +1332,8 @@ final class IntelligenceEngine: ObservableObject {
                 }
                 let hr = StreamGapFill.fill(hrLists) { $0.ts }
                 if hr.count > hrLists[0].count {
-                    diagnosticSink?("gapFill day=\(day) hr owner=\(hrLists[0].count) "
-                        + "added=\(hr.count - hrLists[0].count) from other straps", nil)
+                    skippedDayLines.append("gapFill day=\(day) hr owner=\(hrLists[0].count) "
+                        + "added=\(hr.count - hrLists[0].count) from other straps")
                 }
                 guard hr.count >= IntelligenceEngine.minHrSamples else {
                     // This day still paid for its read; count it, or the tally under-reports exactly the
