@@ -36,6 +36,8 @@ struct CoachView: View {
     /// The id typed in the "Custom…" field.
     @State private var customModelDraft: String = ""
     @FocusState private var composerFocused: Bool
+    /// 12.1.8: the food-photo calorie log sheet, opened from the composer's fork-and-knife button.
+    @State private var showFoodLog = false
 
     /// K2: confirmation gate for the destructive "Clear conversation" toolbar action.
     @State private var showClearConfirm = false
@@ -791,6 +793,26 @@ struct CoachView: View {
                     .strokeBorder(composerFocused ? StrandPalette.focusRing : StrandPalette.hairline, lineWidth: 1))
                 .onSubmit { send(draft) }
                 .accessibilityLabel("Question")
+
+            // 12.1.8: snap a meal → AI calorie estimate → editable food log. The photo is never saved.
+            Button {
+                composerFocused = false
+                showFoodLog = true
+            } label: {
+                Image(systemName: "fork.knife")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .background(StrandPalette.surfaceInset,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Log food from a photo")
+            .sheet(isPresented: $showFoodLog) {
+                FoodLogView()
+                    .environmentObject(coach)
+                    .environmentObject(repo)
+            }
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
             #if os(iOS)
