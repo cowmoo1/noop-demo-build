@@ -59,14 +59,25 @@ struct StrapLoadReceipt: Codable, Equatable {
         return text
     }
 
-    private static func key(_ peripheralId: String) -> String { "strapLoadReceipt.\(peripheralId.uppercased())" }
+    /// Keyed by the device row the readings are filed under, not the Bluetooth id: two rows can end up
+    /// pinned to one Bluetooth id, and then a per-Bluetooth receipt showed the same load on both.
+    static func key(deviceId: String) -> String { "strapLoadReceipt.device.\(deviceId)" }
 
-    static func load(peripheralId: String, from defaults: UserDefaults = .standard) -> StrapLoadReceipt? {
-        defaults.data(forKey: key(peripheralId)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    static func load(deviceId: String, from defaults: UserDefaults = .standard) -> StrapLoadReceipt? {
+        defaults.data(forKey: key(deviceId: deviceId)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
     }
 
-    func save(peripheralId: String, to defaults: UserDefaults = .standard) {
-        defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(peripheralId))
+    func save(deviceId: String, to defaults: UserDefaults = .standard) {
+        defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(deviceId: deviceId))
+    }
+}
+
+/// Two paired straps pinned to the same Bluetooth id are really one strap: NOOP cannot visit the
+/// "other" one (it is the one already connected) and its readings land under the main row.
+enum StrapPinClash {
+    static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        return a.caseInsensitiveCompare(b) == .orderedSame
     }
 }
 
@@ -130,6 +141,16 @@ final class SecondStrapCollector: ObservableObject {
         registry.devices.filter {
             $0.status != .archived && $0.id != registry.activeDeviceId
                 && SourceCoordinator.isWhoop($0) && $0.peripheralId != nil
+                && !StrapPinClash.same($0.peripheralId, mainStrap?.peripheralId)
+        }
+    }
+
+    /// Paired straps pinned to the same Bluetooth id as the main strap. They cannot be collected.
+    var clashing: [PairedDevice] {
+        guard let main = mainStrap else { return [] }
+        return registry.devices.filter {
+            $0.status != .archived && $0.id != main.id && SourceCoordinator.isWhoop($0)
+                && StrapPinClash.same($0.peripheralId, main.peripheralId)
         }
     }
 
@@ -219,6 +240,7 @@ final class SecondStrapCollector: ObservableObject {
         }
         // Things can change during the scan.
         guard let main = mainStrap, main.id != strap.id, let mainUUID = main.peripheralId,
+              !StrapPinClash.same(mainUUID, uuidString),
               live.connected, !live.backfilling, !ble.isPresentingStrapScan, !isBusy() else { return }
 
         activity = "Collecting from \(name)…"

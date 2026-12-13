@@ -2542,14 +2542,15 @@ public final class BLEManager: NSObject, ObservableObject {
 
     /// Saved on every acknowledged chunk, so a sync cut short by a timeout or a disconnect still counts.
     private func recordLoadReceipt() {
-        guard let id = peripheral?.identifier.uuidString, let backfiller else { return }
+        guard let backfiller else { return }
+        let id = backfiller.deviceId
         let rows = backfiller.sessionRowsPersisted
-        let receipt = StrapLoadReceipt.adding(to: StrapLoadReceipt.load(peripheralId: id),
+        let receipt = StrapLoadReceipt.adding(to: StrapLoadReceipt.load(deviceId: id),
                                               newReadings: max(0, rows - receiptRowsCounted),
                                               through: backfiller.sessionNewestSavedTs,
                                               now: Date())
         receiptRowsCounted = rows
-        receipt.save(peripheralId: id)
+        receipt.save(deviceId: id)
     }
 
     // MARK: Backfill helpers

@@ -1891,8 +1891,13 @@ private struct SecondStrapCard: View {
                     }
                     .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                 }
+                ForEach(collector.clashing, id: \.id) { strap in
+                    Text(verbatim: "\(strap.displayName) and \(collector.mainStrap?.displayName ?? "your main strap") point to the same strap, so NOOP can't collect it separately. Remove \(strap.displayName) here and pair it again while it is the only strap awake.")
+                        .font(StrandFont.footnote).foregroundStyle(StrandPalette.statusWarning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(([collector.mainStrap].compactMap { $0 }) + collector.others, id: \.id) { strap in
-                    if let id = strap.peripheralId, let receipt = StrapLoadReceipt.load(peripheralId: id) {
+                    if let receipt = StrapLoadReceipt.load(deviceId: strap.id) {
                         Text(verbatim: "\(strap.displayName). \(receipt.summary)")
                             .font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)

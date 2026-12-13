@@ -554,6 +554,17 @@ final class SourceCoordinator: ObservableObject {
         guard isWhoop(activeId),
               let device = registry.devices.first(where: { $0.id == activeId }) else { return }
 
+        // A strap already pinned to another paired row must not be pinned here too: two rows on one
+        // strap made the second-strap visit impossible and filed its history under the wrong row.
+        if device.peripheralId.map({ $0.caseInsensitiveCompare(uuid) != .orderedSame }) ?? true,
+           let owner = registry.devices.first(where: {
+               $0.id != activeId && $0.status != .archived && SourceCoordinator.isWhoop($0)
+                   && $0.peripheralId?.caseInsensitiveCompare(uuid) == .orderedSame
+           }) {
+            live.append(log: "Multi-WHOOP: strap \(uuid) connected under \(activeId) but is paired as \(owner.id) — not pinning it twice.")
+            return
+        }
+
         switch device.peripheralId {
         case .none:
             // First connect for this WHOOP row → adopt the strap's stable identity.

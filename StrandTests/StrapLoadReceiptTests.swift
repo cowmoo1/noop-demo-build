@@ -21,12 +21,20 @@ final class StrapLoadReceiptTests: XCTestCase {
         XCTAssertEqual(later.through, 500)
     }
 
-    func testSavedPerStrap() {
+    func testSavedPerDeviceRow() {
         let defaults = UserDefaults(suiteName: "StrapLoadReceiptTests")!
         defaults.removePersistentDomain(forName: "StrapLoadReceiptTests")
         let receipt = StrapLoadReceipt.adding(to: nil, newReadings: 7, through: 9, now: now)
-        receipt.save(peripheralId: "abc", to: defaults)
-        XCTAssertEqual(StrapLoadReceipt.load(peripheralId: "ABC", from: defaults), receipt)
-        XCTAssertNil(StrapLoadReceipt.load(peripheralId: "other", from: defaults))
+        receipt.save(deviceId: "my-whoop", to: defaults)
+        XCTAssertEqual(StrapLoadReceipt.load(deviceId: "my-whoop", from: defaults), receipt)
+        // A second row pinned to the same Bluetooth id no longer shows the main strap's load.
+        XCTAssertNil(StrapLoadReceipt.load(deviceId: "whoop-B49DAE33", from: defaults))
+    }
+
+    func testSameBluetoothIdIsAClash() {
+        XCTAssertTrue(StrapPinClash.same("b49dae33-46fd", "B49DAE33-46FD"))
+        XCTAssertFalse(StrapPinClash.same("B49DAE33", "83A38468"))
+        XCTAssertFalse(StrapPinClash.same(nil, "B49DAE33"))
+        XCTAssertFalse(StrapPinClash.same(nil, nil))
     }
 }
