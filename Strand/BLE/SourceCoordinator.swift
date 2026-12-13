@@ -141,6 +141,7 @@ final class SourceCoordinator: ObservableObject {
     /// default preferred peripheral (nil) — no scan/disconnect churn. The connected-uuid sink drives
     /// first-connect identity adoption.
     func start() {
+        healSharedStrapPin()
         registry.$activeDeviceId
             .removeDuplicates()
             .sink { [weak self] id in self?.activeDeviceChanged(to: id) }
@@ -587,6 +588,52 @@ final class SourceCoordinator: ObservableObject {
                 live.append(log: "Multi-WHOOP: active device \(activeId) is registered to strap \(existing) but \(uuid) connected — not overwriting.")
             }
         }
+    }
+
+    // MARK: - Shared-pin repair
+
+    /// One-time repair for a registry that already has two live WHOOP rows pinned to ONE strap (the bug
+    /// the clash guard above now prevents). Runs before the first targeting so the WHOOP scan uses the
+    /// corrected pin. Only acts when the fix is unambiguous; otherwise the Devices clash warning stays.
+    private func healSharedStrapPin() {
+        guard let fix = Self.sharedPinRepair(devices: registry.devices) else { return }
+        live.append(log: "Multi-WHOOP: \(fix.deviceId) shared strap \(fix.wrongPin) with \(fix.ownerId) — restored its own strap \(fix.restoredPin).")
+        registry.setPeripheralId(fix.deviceId, peripheralId: fix.restoredPin)
+    }
+
+    struct SharedPinRepair: Equatable {
+        let deviceId: String, wrongPin: String, ownerId: String, restoredPin: String
+    }
+
+    /// Pure decision for `healSharedStrapPin`. A row is the impostor when it shares a strap id with a row
+    /// whose own id is `whoop-<that strap id>` (that row was paired from that strap, so it owns it). Its
+    /// real strap is restored only from exactly ONE archived WHOOP row with the same nickname
+    /// (case-insensitive) whose strap no live row uses. Anything less certain returns nil.
+    nonisolated static func sharedPinRepair(devices: [PairedDevice]) -> SharedPinRepair? {
+        func same(_ a: String?, _ b: String?) -> Bool {
+            guard let a, let b else { return false }
+            return a.caseInsensitiveCompare(b) == .orderedSame
+        }
+        func name(_ d: PairedDevice) -> String? {
+            d.nickname?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let liveWhoops = devices.filter { $0.status != .archived && SourceIdentity.isWhoop($0) }
+        for impostor in liveWhoops {
+            guard let pin = impostor.peripheralId,
+                  !same(impostor.id, "whoop-\(pin)"),
+                  let owner = liveWhoops.first(where: {
+                      $0.id != impostor.id && same($0.peripheralId, pin) && same($0.id, "whoop-\(pin)")
+                  }),
+                  let wanted = name(impostor), !wanted.isEmpty else { continue }
+            let candidates = devices.filter { d in
+                d.status == .archived && SourceIdentity.isWhoop(d) && name(d) == wanted
+                    && d.peripheralId != nil
+                    && !liveWhoops.contains(where: { same($0.peripheralId, d.peripheralId) })
+            }
+            guard candidates.count == 1, let restored = candidates[0].peripheralId else { continue }
+            return SharedPinRepair(deviceId: impostor.id, wrongPin: pin, ownerId: owner.id, restoredPin: restored)
+        }
+        return nil
     }
 
     // MARK: - Lookups / classification

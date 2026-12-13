@@ -37,4 +37,28 @@ final class StrapLoadReceiptTests: XCTestCase {
         XCTAssertFalse(StrapPinClash.same(nil, "B49DAE33"))
         XCTAssertFalse(StrapPinClash.same(nil, nil))
     }
+
+    private func whoop(_ id: String, _ nick: String, _ pin: String?, _ status: DeviceStatus) -> PairedDevice {
+        PairedDevice(id: id, brand: "WHOOP", model: "4.0", nickname: nick, peripheralId: pin,
+                     sourceKind: .liveBLE, capabilities: [], status: status, addedAt: 0, lastSeenAt: 0)
+    }
+
+    func testSharedPinRestoresArchivedOwnStrap() {
+        let right = "B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0", bicep = "83A38468-2B5A-27F6-2D5D-CBAB4628C4D5"
+        let devices = [whoop("my-whoop", "Lively Whoop", right, .active),
+                       whoop("whoop-4C2080887", "LIVELY WHOOP", bicep, .archived),
+                       whoop("whoop-\(right)", "Right Wrist", right, .paired)]
+        XCTAssertEqual(SourceCoordinator.sharedPinRepair(devices: devices),
+                       .init(deviceId: "my-whoop", wrongPin: right, ownerId: "whoop-\(right)", restoredPin: bicep))
+    }
+
+    func testSharedPinLeftAloneWhenNotCertain() {
+        let right = "B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0"
+        let noArchive = [whoop("my-whoop", "Lively Whoop", right, .active),
+                         whoop("whoop-\(right)", "Right Wrist", right, .paired)]
+        XCTAssertNil(SourceCoordinator.sharedPinRepair(devices: noArchive))
+        let healthy = [whoop("my-whoop", "Lively Whoop", "AAA", .active),
+                       whoop("whoop-\(right)", "Right Wrist", right, .paired)]
+        XCTAssertNil(SourceCoordinator.sharedPinRepair(devices: healthy))
+    }
 }
