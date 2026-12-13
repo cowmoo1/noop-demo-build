@@ -299,6 +299,9 @@ final class SecondStrapCollector: ObservableObject {
         // Still loading when time ran out: there is more on the strap, so come back soon.
         if live.backfilling { completed = false }
         await ble.endStrapVisit(peripheralId: mainUUID, deviceId: main.id, model: Self.model(of: main))
+        // The visit's connect is not a connect of the active row, so nothing else stamps this strap as seen:
+        // without this the Devices card kept the pairing-day "Last seen" while its history kept arriving.
+        if connectedAt != nil { registry.touchLastSeen(strap.id) }
 
         if completed {
             UserDefaults.standard.set(Date(), forKey: Self.collectedKey(strap.id))

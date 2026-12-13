@@ -62,4 +62,27 @@ final class StrapLoadReceiptTests: XCTestCase {
                        whoop("whoop-\(right)", "Right Wrist", right, .paired)]
         XCTAssertNil(SourceCoordinator.sharedPinRepair(devices: healthy))
     }
+
+    func testMisfiledMoveRunsWithoutTheSharedPinRepair() {
+        // The 12.1.6 install as exported Dec 13: pins already separate, so the shared-pin repair returns nil.
+        let right = "B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0", bicep = "83A38468-2B5A-27F6-2D5D-CBAB4628C4D5"
+        let devices = [whoop("my-whoop", "Lively Whoop", bicep, .active),
+                       whoop("whoop-4C2080887", "LIVELY WHOOP", bicep, .archived),
+                       whoop("whoop-\(right)", "Right Wrist", right, .paired)]
+        XCTAssertNil(SourceCoordinator.sharedPinRepair(devices: devices))
+        XCTAssertTrue(SourceCoordinator.misfiledMoveDue(devices: devices, alreadyDone: false))
+        XCTAssertFalse(SourceCoordinator.misfiledMoveDue(devices: devices, alreadyDone: true))
+    }
+
+    func testMisfiledMoveSkipsWhenRowsMissingArchivedOrStillShared() {
+        let right = "B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0", bicep = "83A38468-2B5A-27F6-2D5D-CBAB4628C4D5"
+        let noOwner = [whoop("my-whoop", "Lively Whoop", bicep, .active)]
+        XCTAssertFalse(SourceCoordinator.misfiledMoveDue(devices: noOwner, alreadyDone: false))
+        let archivedOwner = [whoop("my-whoop", "Lively Whoop", bicep, .active),
+                             whoop("whoop-\(right)", "Right Wrist", right, .archived)]
+        XCTAssertFalse(SourceCoordinator.misfiledMoveDue(devices: archivedOwner, alreadyDone: false))
+        let stillShared = [whoop("my-whoop", "Lively Whoop", right, .active),
+                           whoop("whoop-\(right)", "Right Wrist", right, .paired)]
+        XCTAssertFalse(SourceCoordinator.misfiledMoveDue(devices: stillShared, alreadyDone: false))
+    }
 }

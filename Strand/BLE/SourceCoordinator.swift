@@ -142,6 +142,7 @@ final class SourceCoordinator: ObservableObject {
     /// first-connect identity adoption.
     func start() {
         healSharedStrapPin()
+        moveKnownMisfiledHistoryIfDue()
         registry.$activeDeviceId
             .removeDuplicates()
             .sink { [weak self] id in self?.activeDeviceChanged(to: id) }
@@ -599,24 +600,39 @@ final class SourceCoordinator: ObservableObject {
         guard let fix = Self.sharedPinRepair(devices: registry.devices) else { return }
         live.append(log: "Multi-WHOOP: \(fix.deviceId) shared strap \(fix.wrongPin) with \(fix.ownerId) — restored its own strap \(fix.restoredPin).")
         registry.setPeripheralId(fix.deviceId, peripheralId: fix.restoredPin)
-        moveKnownMisfiledHistory(fix)
     }
 
     /// The one shared-pin case already seen in the wild: the "Right Wrist" strap's Dec 2 13:02:07 to
     /// Dec 3 00:37:46 (MT) history landed under the bicep row while both rows shared its Bluetooth id.
     /// Its own row stops at 13:02:06 and the misfiled run starts the next second, so the window is exact.
-    /// Runs once, only for that exact pair of rows.
     static let knownMisfiled = (owner: "whoop-B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0", from: "my-whoop",
                                 tsFrom: 1_796_241_727, tsTo: 1_796_283_466)
     private static let knownMisfiledDoneKey = "repair.sharedPin.movedMisfiledHistory.v1"
 
-    private func moveKnownMisfiledHistory(_ fix: SharedPinRepair) {
+    /// 12.1.7: runs on its own at launch. In 12.1.6 it only ran inside the shared-pin repair, and on the
+    /// one install it was written for the pins had already been separated, so the repair never fired and
+    /// the history never moved. Once per install; a reading the owner already holds at that second wins.
+    private func moveKnownMisfiledHistoryIfDue() {
         let k = Self.knownMisfiled
-        guard fix.deviceId == k.from, fix.ownerId.caseInsensitiveCompare(k.owner) == .orderedSame,
-              !UserDefaults.standard.bool(forKey: Self.knownMisfiledDoneKey) else { return }
-        let moved = registry.moveRawReadings(from: k.from, to: fix.ownerId, tsFrom: k.tsFrom, tsTo: k.tsTo)
+        guard Self.misfiledMoveDue(devices: registry.devices,
+                                   alreadyDone: UserDefaults.standard.bool(forKey: Self.knownMisfiledDoneKey)),
+              let owner = registry.devices.first(where: { $0.id.caseInsensitiveCompare(k.owner) == .orderedSame })?.id
+        else { return }
+        let moved = registry.moveRawReadings(from: k.from, to: owner, tsFrom: k.tsFrom, tsTo: k.tsTo)
         UserDefaults.standard.set(true, forKey: Self.knownMisfiledDoneKey)
-        live.append(log: "Multi-WHOOP: moved \(moved) misfiled readings from \(k.from) back to \(fix.ownerId).")
+        live.append(log: "Multi-WHOOP: moved \(moved) misfiled readings from \(k.from) back to \(owner).")
+    }
+
+    /// Pure decision for `moveKnownMisfiledHistoryIfDue`: not done yet, both rows exist, the owner is not
+    /// archived, and the two rows no longer share a strap (the shared-pin repair runs first, so a still-
+    /// shared pair means that repair could not decide — leave it for the Devices clash warning).
+    nonisolated static func misfiledMoveDue(devices: [PairedDevice], alreadyDone: Bool) -> Bool {
+        guard !alreadyDone else { return false }
+        let k = knownMisfiled
+        guard let from = devices.first(where: { $0.id == k.from }),
+              let owner = devices.first(where: { $0.id.caseInsensitiveCompare(k.owner) == .orderedSame }),
+              owner.status != .archived else { return false }
+        return !StrapPinClash.same(from.peripheralId, owner.peripheralId)
     }
 
     struct SharedPinRepair: Equatable {
