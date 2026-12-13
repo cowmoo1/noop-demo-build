@@ -190,6 +190,35 @@ public struct DeviceRegistryStore: Sendable {
         }
     }
 
+    /// Raw readings only (per-second streams and strap events), never derived days or user entries.
+    static let rawReadingTables = [
+        "hrSample", "rrInterval", "spo2Sample", "skinTempSample", "respSample", "gravitySample",
+        "stepSample", "ppgHrSample", "event", "battery", "rawBatch", "sleepStateSample",
+        "ppgWaveformSample", "ecgWaveformSample", "v18AuxSample",
+    ]
+
+    /// Re-file the raw readings `from` recorded between `tsFrom` and `tsTo` (inclusive, unix seconds)
+    /// under `to` — for history a strap uploaded while it was wrongly pinned to another row. A reading
+    /// `to` already holds at the same second wins; the misfiled copy is left where it was. Returns the
+    /// number of rows moved. Tables without both a deviceId and a ts column are skipped.
+    @discardableResult
+    public func moveRawReadings(from: String, to: String, tsFrom: Int, tsTo: Int) throws -> Int {
+        guard from != to, tsFrom <= tsTo else { return 0 }
+        return try dbQueue.write { db in
+            var moved = 0
+            for table in Self.rawReadingTables {
+                guard try db.tableExists(table) else { continue }
+                let cols = Set(try db.columns(in: table).map(\.name))
+                guard cols.contains("deviceId"), cols.contains("ts") else { continue }
+                try db.execute(sql: "UPDATE OR IGNORE \(table) SET deviceId = ? WHERE deviceId = ? AND ts BETWEEN ? AND ?",
+                               arguments: [to, from, tsFrom, tsTo])
+                moved += db.changesCount
+            }
+            return moved
+        }
+    }
+
+
     /// #771: re-point the ACTIVE Oura device from its CoreBluetooth-UUID id (`activeId`, e.g.
     /// "oura-4DD70E24-…") onto its STABLE serial id (`serialId`, e.g. "oura-2H3B2405003655"), so a re-pair —
     /// which mints a fresh CB UUID — never orphans the ring's history again. The serial is read from the ring

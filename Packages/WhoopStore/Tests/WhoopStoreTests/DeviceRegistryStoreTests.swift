@@ -311,4 +311,19 @@ final class DeviceRegistryStoreTests: XCTestCase {
         XCTAssertFalse(try store.adoptSerialIdentity(from: "oura-X", to: "oura-X"))       // same id
         XCTAssertFalse(try store.adoptSerialIdentity(from: "oura-absent", to: "oura-Y"))  // no active row
     }
+
+    func testMoveRawReadingsOnlyInsideWindowAndKeepsExisting() throws {
+        let dbq = try makeDB()
+        try dbq.write { db in
+            for ts in [5, 10, 20, 30] {
+                try db.execute(sql: "INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('my-whoop', ?, 60)", arguments: [ts])
+            }
+            try db.execute(sql: "INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('rw', 20, 70)")
+        }
+        let moved = try DeviceRegistryStore(dbQueue: dbq).moveRawReadings(from: "my-whoop", to: "rw", tsFrom: 10, tsTo: 20)
+        XCTAssertEqual(moved, 1)
+        let rows = try dbq.read { try Row.fetchAll($0, sql: "SELECT deviceId, ts, bpm FROM hrSample ORDER BY ts, deviceId") }
+        XCTAssertEqual(rows.map { "\($0["deviceId"] as String)@\($0["ts"] as Int)=\($0["bpm"] as Int)" },
+                       ["my-whoop@5=60", "rw@10=60", "my-whoop@20=60", "rw@20=70", "my-whoop@30=60"])
+    }
 }

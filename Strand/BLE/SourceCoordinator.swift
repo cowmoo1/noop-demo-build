@@ -599,6 +599,24 @@ final class SourceCoordinator: ObservableObject {
         guard let fix = Self.sharedPinRepair(devices: registry.devices) else { return }
         live.append(log: "Multi-WHOOP: \(fix.deviceId) shared strap \(fix.wrongPin) with \(fix.ownerId) — restored its own strap \(fix.restoredPin).")
         registry.setPeripheralId(fix.deviceId, peripheralId: fix.restoredPin)
+        moveKnownMisfiledHistory(fix)
+    }
+
+    /// The one shared-pin case already seen in the wild: the "Right Wrist" strap's Dec 2 13:02:07 to
+    /// Dec 3 00:37:46 (MT) history landed under the bicep row while both rows shared its Bluetooth id.
+    /// Its own row stops at 13:02:06 and the misfiled run starts the next second, so the window is exact.
+    /// Runs once, only for that exact pair of rows.
+    static let knownMisfiled = (owner: "whoop-B49DAE33-46FD-2AAC-CE39-6EF8D33A06E0", from: "my-whoop",
+                                tsFrom: 1_796_241_727, tsTo: 1_796_283_466)
+    private static let knownMisfiledDoneKey = "repair.sharedPin.movedMisfiledHistory.v1"
+
+    private func moveKnownMisfiledHistory(_ fix: SharedPinRepair) {
+        let k = Self.knownMisfiled
+        guard fix.deviceId == k.from, fix.ownerId.caseInsensitiveCompare(k.owner) == .orderedSame,
+              !UserDefaults.standard.bool(forKey: Self.knownMisfiledDoneKey) else { return }
+        let moved = registry.moveRawReadings(from: k.from, to: fix.ownerId, tsFrom: k.tsFrom, tsTo: k.tsTo)
+        UserDefaults.standard.set(true, forKey: Self.knownMisfiledDoneKey)
+        live.append(log: "Multi-WHOOP: moved \(moved) misfiled readings from \(k.from) back to \(fix.ownerId).")
     }
 
     struct SharedPinRepair: Equatable {

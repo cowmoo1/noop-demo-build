@@ -127,6 +127,12 @@ final class DeviceRegistry: ObservableObject {
         reload()
     }
 
+    /// Re-file raw readings recorded in a time window from one row to another. Best-effort; returns rows moved.
+    @discardableResult
+    func moveRawReadings(from: String, to: String, tsFrom: Int, tsTo: Int) -> Int {
+        (try? store.moveRawReadings(from: from, to: to, tsFrom: tsFrom, tsTo: tsTo)) ?? 0
+    }
+
     /// Stamp a device as seen right now — a real connect or disconnect, not every inbound packet, which
     /// would be a write per second for no more truth. Refreshes the published list. Best-effort. (#1527)
     func touchLastSeen(_ id: String, at ts: Int = Int(Date().timeIntervalSince1970)) {
