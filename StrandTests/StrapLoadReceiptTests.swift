@@ -1,4 +1,5 @@
 import XCTest
+import WhoopStore
 @testable import Strand
 
 final class StrapLoadReceiptTests: XCTestCase {
