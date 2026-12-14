@@ -74,7 +74,7 @@ struct HeartSummaryPage: View {
                 ? String(localized: "Max HR \(m) bpm (entered by the wearer)")
                 : String(localized: "Max HR \(m) bpm (age estimate, not measured)"))
         }
-        parts.append(String(localized: "Wrist-worn strap, measured during sleep and workouts"))
+        parts.append(String(localized: "Wrist-worn sensors, measured during sleep and workouts"))
         return parts.joined(separator: "  ·  ")
     }
 
@@ -175,7 +175,7 @@ struct HeartSummaryPage: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 3) {
             Rectangle().fill(rule).frame(height: 0.5)
-            Text("How these were measured: resting heart rate, HRV, breathing rate and SpO2 come from the strap's optical sensor while asleep, one value per night. Workout heart rates come from the same sensor and can lag or spike. Recovery is how far heart rate fell in the minute after a hard session ended (strap kept on). Cutoffs that raise a question: resting HR up \(Int(HeartSummaryEngine.restingHrRise)) bpm or more, HRV down \(Int(HeartSummaryEngine.hrvDropFraction * 100))% or more, breathing rate up \(HeartSummaryEngine.fmt(HeartSummaryEngine.respRateRise, 1)) br/min or more, SpO2 under \(Int(HeartSummaryEngine.lowSpo2))%, two or more recoveries of \(HeartSummaryEngine.lowHrr1) bpm or less.")
+            Text("How these were measured: one value per night for resting heart rate, HRV, breathing rate and SpO2, mostly from the WHOOP strap's optical sensor during sleep. Nights without strap data are filled from Apple Health or Garmin, so part of a change can come from a switch of device. Workout heart rates come from wrist sensors and can lag or spike. Recovery is how far heart rate fell in the minute after a hard session ended (strap kept on). Cutoffs that raise a question: resting HR up \(Int(HeartSummaryEngine.restingHrRise)) bpm or more, HRV down \(Int(HeartSummaryEngine.hrvDropFraction * 100))% or more, breathing rate up \(HeartSummaryEngine.fmt(HeartSummaryEngine.respRateRise, 1)) br/min or more, SpO2 under \(Int(HeartSummaryEngine.lowSpo2))%, two or more recoveries of \(HeartSummaryEngine.lowHrr1) bpm or less.")
                 .font(.system(size: 8))
                 .foregroundStyle(muted)
                 .fixedSize(horizontal: false, vertical: true)
