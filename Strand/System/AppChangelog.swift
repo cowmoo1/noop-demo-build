@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.0.0"
+    static let currentVersion = "12.1.9"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,17 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.9",
+            title: "Log food by typing it",
+            date: "December 2026",
+            items: [
+                "**Just type what you ate.** One text box, with an optional photo, and Save. Your words are stored straight away; the Coach's AI fills in calories and protein, carbs and fat afterwards. No numbers needed.",
+                "**A photo the AI can't read no longer loses the meal.** It falls back to your words. If no estimate can be made at all, the entry stays with an Estimate now button. With a photo and no words, the photo stays on screen so you can type what it is.",
+                "**The Coach knows what you ate.** The last 3 days of your food log, including your own words, go into the Coach's context.",
+                "**Food table.** Share your whole food log as a CSV table from the bottom of the Food log screen.",
+            ]
+        ),
         Release(
             version: "12.0.0",
             title: "Today your way, heart rate any app can read, and Italian",
