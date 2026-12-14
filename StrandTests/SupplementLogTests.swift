@@ -180,4 +180,72 @@ final class SupplementLogTests: XCTestCase {
         XCTAssertEqual(fresh.supplements[0].name, "Omega 3")
         XCTAssertEqual(fresh.taken[day]?[fresh.supplements[0].id.uuidString], 1)
     }
+
+    // MARK: - 12.2.2 import fixes
+
+    func testImportNeverLowersADoseAlreadyTicked() {
+        let store = makeStore()
+        let d = Supplement(name: "Omega 3", dose: "1 g", timesPerDay: 2)
+        store.upsert(d)
+        store.setDosesTaken(2, for: d, day: "2026-12-10")
+        store.setDosesTaken(1, for: d, day: "2026-12-11")
+
+        // An older export (1 dose on the 10th) and an explicit 0 on the 11th must not undo ticks.
+        let csv = """
+        date,supplement,planned,taken
+        2026-12-10,Omega 3,2,1
+        2026-12-11,Omega 3,2,0
+        2026-12-12,Omega 3,2,0
+        """
+        store.applyImport(csv)
+        XCTAssertEqual(store.dosesTaken(d, day: "2026-12-10"), 2)
+        XCTAssertEqual(store.dosesTaken(d, day: "2026-12-11"), 1)
+        // A day with nothing stored still records the explicit miss.
+        XCTAssertEqual(store.state.taken["2026-12-12"]?[d.id.uuidString], 0)
+    }
+
+    func testImportClampsToTheExistingSupplementsOwnPlan() {
+        let store = makeStore()
+        let d = Supplement(name: "Zinc", dose: "15 mg", timesPerDay: 1)
+        store.upsert(d)
+        store.applyImport("date,supplement,planned,taken\n2026-12-10,Zinc,3,3\n")
+        XCTAssertEqual(store.dosesTaken(d, day: "2026-12-10"), 1, "a count must never exceed the list's own plan")
+    }
+
+    func testImportMatchedCountsSupplementsNotRows() {
+        let store = makeStore()
+        store.upsert(Supplement(name: "Zinc", timesPerDay: 1))
+        store.upsert(Supplement(name: "Magnesium", timesPerDay: 1))
+        var rows = ["date,supplement,taken"]
+        for day in 10...13 { rows.append("2026-12-\(day),zinc,1"); rows.append("2026-12-\(day),MAGNESIUM,1"); rows.append("2026-12-\(day),Creatine,1") }
+        let result = store.applyImport(rows.joined(separator: "\n"))
+        XCTAssertEqual(result.supplementsMatched, 2)
+        XCTAssertEqual(result.supplementsAdded, 1)
+        XCTAssertEqual(result.dosesRecorded, 12)
+    }
+
+    func testImportedSupplementIsDatedFromItsFirstDay() {
+        var state = SupplementState()
+        SupplementStore.importCSV("date,supplement,taken\n2026-12-03,Creatine,1\n2026-12-01,Creatine,1\n", into: &state)
+        let created = Repository.dayString(state.supplements[0].createdAt)
+        XCTAssertEqual(created, "2026-12-01")
+    }
+
+    func testImportLooseHeadersDoNotStealEachOthersColumns() {
+        var state = SupplementState()
+        let csv = """
+        taken_at,name,count
+        2026-12-10,Creatine,1
+        """
+        let result = SupplementStore.importCSV(csv, into: &state)
+        XCTAssertEqual(result.daysImported, 1)
+        XCTAssertEqual(state.taken["2026-12-10"]?[state.supplements[0].id.uuidString], 1)
+    }
+
+    func testUpsertTrimsNameAndDose() {
+        let store = makeStore()
+        store.upsert(Supplement(name: "Cordyceps ", dose: " 500 mg", timesPerDay: 1))
+        XCTAssertEqual(store.supplements[0].name, "Cordyceps")
+        XCTAssertEqual(store.supplements[0].dose, "500 mg")
+    }
 }

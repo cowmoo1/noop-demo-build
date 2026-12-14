@@ -172,7 +172,7 @@ struct SupplementLogView: View {
         } header: {
             Text("Bring in a CSV")
         } footer: {
-            Text("Accepts the shared supplement table (date, supplement, dose, planned, taken) or any file with those columns. Names that match fold onto your list; new names are added. Rows with 0 taken record the day as not taken.")
+            Text("Accepts the shared supplement table (date, supplement, dose, planned, taken) or any file with those columns. Names that match fold onto your list; new names are added. Importing only adds doses — it never undoes ones you already ticked.")
                 .font(.caption)
         }
     }

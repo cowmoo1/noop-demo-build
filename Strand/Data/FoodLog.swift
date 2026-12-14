@@ -165,6 +165,15 @@ final class FoodLogStore: ObservableObject {
         }
     }
 
+    /// Retry every note still waiting for numbers (12.2.2). An estimate that failed — the Coach's model
+    /// was offline or renamed — used to wait for a manual "Estimate now"; opening the Food log now
+    /// tries again, words only (the photo was never kept). Already-running estimates are skipped.
+    func retryPending(coach: AICoachEngine, repo: Repository) {
+        for e in entries where e.isPending && !estimating.contains(e.id) {
+            estimate(e, photoBase64: nil, coach: coach, repo: repo)
+        }
+    }
+
     /// Everything logged, as a table (one row per item).
     static func csv(_ entries: [FoodEntry]) -> String {
         func cell(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }

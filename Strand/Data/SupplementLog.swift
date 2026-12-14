@@ -127,8 +127,8 @@ final class SupplementStore: ObservableObject {
     /// Import a supplements CSV (12.2.1). Accepts the app's own export shape
     /// (date,supplement,dose,planned,taken,status) and hand-made files with tolerant headers:
     /// date/day/taken_at; supplement/name/item; dose/strength/amount; planned/per_day/doses_per_day;
-    /// taken/count/doses. A row whose `taken` is 0 or empty backfills the day as NOT TAKEN, so a
-    /// missed day can be recorded too. Supplement names fold onto existing rows case- and
+    /// taken/count/doses. A row whose `taken` is 0 or empty records the day as not taken only
+    /// when nothing is stored for it yet; an import never lowers a stored count (12.2.2). Supplement names fold onto existing rows case- and
     /// whitespace-insensitively; anything new is added. Pure state in, state out — the caller saves.
     @discardableResult
     static func importCSV(_ text: String, into state: inout SupplementState) -> ImportResult {
@@ -136,18 +136,31 @@ final class SupplementStore: ObservableObject {
         var result = ImportResult()
         guard !table.rows.isEmpty else { return result }
 
-        func resolve(_ exact: [String], _ contains: [String]) -> String? {
-            for e in exact where table.headers.contains(e) { return e }
-            for h in table.headers {
-                if contains.contains(where: { h.contains($0) }) { return h }
+        // Exact header names are claimed first for every field, then loose "contains" matches fill
+        // the gaps, and a column claimed by one field is never reused by another — so a hand-made
+        // file with `taken_at` (a date) cannot be read as the taken COUNT, nor `doses_per_day` as
+        // the day (12.2.2).
+        var claimed = Set<String>()
+        func exact(_ names: [String]) -> String? {
+            for e in names where table.headers.contains(e) && !claimed.contains(e) { claimed.insert(e); return e }
+            return nil
+        }
+        func loose(_ parts: [String]) -> String? {
+            for h in table.headers where !claimed.contains(h) {
+                if parts.contains(where: { h.contains($0) }) { claimed.insert(h); return h }
             }
             return nil
         }
-        let dateCol = resolve(["date", "day", "taken_at", "takenat"], ["date", "day"])
-        let nameCol = resolve(["supplement", "name", "item", "supplement_name"], ["supplement", "name"])
-        let doseCol = resolve(["dose", "strength", "amount"], ["dose"])
-        let plannedCol = resolve(["planned", "per_day", "doses_per_day", "times_per_day"], ["planned", "per_day"])
-        let takenCol = resolve(["taken", "count", "doses", "doses_taken"], ["taken", "count"])
+        var dateCol = exact(["date", "day", "taken_at", "takenat"])
+        var nameCol = exact(["supplement", "name", "item", "supplement_name"])
+        var doseCol = exact(["dose", "strength", "amount"])
+        var plannedCol = exact(["planned", "per_day", "doses_per_day", "times_per_day"])
+        var takenCol = exact(["taken", "count", "doses", "doses_taken"])
+        if dateCol == nil { dateCol = loose(["date", "day"]) }
+        if nameCol == nil { nameCol = loose(["supplement", "name"]) }
+        if doseCol == nil { doseCol = loose(["dose"]) }
+        if plannedCol == nil { plannedCol = loose(["planned", "per_day"]) }
+        if takenCol == nil { takenCol = loose(["taken", "count"]) }
 
         // Name → existing supplement, folded so "vitamin d" matches "Vitamin D".
         func fold(_ s: String) -> String {
@@ -181,28 +194,53 @@ final class SupplementStore: ObservableObject {
             pending.append((day, name, dose, planned, taken))
         }
 
-        // Apply in file order so the last duplicate wins.
+        // A supplement the file introduces is dated from the first day the file has it, so its history
+        // does not predate its own creation.
+        var firstDay: [String: String] = [:]
+        for p in pending { let k = fold(p.name); firstDay[k] = min(firstDay[k] ?? p.day, p.day) }
+        let dayParser: DateFormatter = {
+            let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian)
+            f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = .current; f.dateFormat = "yyyy-MM-dd"
+            return f
+        }()
+
+        // Apply in file order. Within the file the last duplicate wins; against what is already
+        // stored, an import only ever ADDS doses — re-importing an older table must never undo
+        // doses ticked since it was exported (12.2.2).
+        var fileCounts: [String: [String: Int]] = [:]
+        var matchedIds = Set<UUID>()
+        var addedIds = Set<UUID>()
         for p in pending {
             let key = fold(p.name)
             let supplement: Supplement
             if let existing = byFoldedName[key] {
                 supplement = existing
-                result.supplementsMatched += 1
+                if !addedIds.contains(existing.id) { matchedIds.insert(existing.id) }
             } else {
-                let fresh = Supplement(name: p.name, dose: p.dose, timesPerDay: p.planned ?? 1)
+                let created = firstDay[key].flatMap { dayParser.date(from: $0) } ?? Date()
+                let fresh = Supplement(name: p.name, dose: p.dose, timesPerDay: p.planned ?? 1,
+                                       createdAt: min(created, Date()))
                 state.supplements.append(fresh)
                 byFoldedName[key] = fresh
+                addedIds.insert(fresh.id)
                 supplement = fresh
                 result.supplementsAdded += 1
             }
-            // A missing/0 planned count falls back to the supplement's own plan.
-            let plan = p.planned ?? supplement.timesPerDay
-            if state.taken[p.day] == nil { state.taken[p.day] = [:] }
-            state.taken[p.day]?[supplement.id.uuidString] = min(p.taken, plan)
+            // Clamp to the supplement's OWN plan — the file's `planned` must not let a count exceed
+            // what the list says is a full day (that would draw >100% on the day header).
+            let plan = supplement.timesPerDay
+            fileCounts[p.day, default: [:]][supplement.id.uuidString] = min(p.taken, plan)
             result.dosesRecorded += 1
             result.earliestDay = min(result.earliestDay ?? p.day, p.day)
             result.latestDay = max(result.latestDay ?? p.day, p.day)
         }
+        for (day, counts) in fileCounts {
+            for (id, n) in counts {
+                // -1 for "nothing stored" so an explicit 0 can still record a missed day.
+                if n > (state.taken[day]?[id] ?? -1) { state.taken[day, default: [:]][id] = n }
+            }
+        }
+        result.supplementsMatched = matchedIds.subtracting(addedIds).count
         result.daysImported = Set(pending.map(\.day)).count
         return result
     }
@@ -219,6 +257,11 @@ final class SupplementStore: ObservableObject {
 
     /// Add a new supplement or save edits to an existing one.
     func upsert(_ supplement: Supplement) {
+        // Trim stray spaces from the name and dose ("Cordyceps ", " 500 mg") so the list, the CSV
+        // table and import matching all see the same text (12.2.2).
+        var supplement = supplement
+        supplement.name = supplement.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        supplement.dose = supplement.dose.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = state.supplements
         if let i = list.firstIndex(where: { $0.id == supplement.id }) { list[i] = supplement }
         else { list.append(supplement) }

@@ -120,6 +120,8 @@ struct FoodLogView: View {
                 logSections
             }
             .navigationTitle("Food log")
+            // Notes whose estimate failed earlier get another try each time the log opens (12.2.2).
+            .task { store.retryPending(coach: coach, repo: repo) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
