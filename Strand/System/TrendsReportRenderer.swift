@@ -27,8 +27,8 @@ enum TrendsReportRenderer {
     /// / save panel via `FileExport`. Must run on the main actor (ImageRenderer is
     /// main-actor bound and touches the view tree).
     @MainActor
-    static func exportPDF<Page: View>(page: Page, suggestedName: String) {
-        guard let url = makePDF(page: page, fileName: suggestedName) else { return }
+    static func exportPDF<Page: View>(page: Page, suggestedName: String, background: CGColor? = nil) {
+        guard let url = makePDF(page: page, fileName: suggestedName, background: background) else { return }
         // FileExport handles both platforms: NSSavePanel on macOS, the share sheet on iOS.
         // The temp PDF is the caller's to clean up; FileExport.exportFile leaves caller
         // files in place, so we drop a best-effort cleanup after a delay on iOS isn't
@@ -38,7 +38,9 @@ enum TrendsReportRenderer {
 
     /// Render `page` to a single-page PDF file and return its URL (nil on failure).
     @MainActor
-    static func makePDF<Page: View>(page: Page, fileName: String) -> URL? {
+    /// `background` fills the page before the view draws; nil keeps the app's dark canvas. The
+    /// clinician heart summary passes white so it prints cleanly.
+    static func makePDF<Page: View>(page: Page, fileName: String, background: CGColor? = nil) -> URL? {
         let renderer = ImageRenderer(content: page)
         // Match the on-screen scale so text/line metrics are crisp; 2x is plenty for a
         // print-grade sheet and keeps the file small.
@@ -57,7 +59,7 @@ enum TrendsReportRenderer {
             pdf.beginPDFPage(nil)
             // Paint the page background colour first so the PDF isn't transparent where
             // the view's own background doesn't fully cover (PDF has no default fill).
-            pdf.setFillColor(Self.pageBackgroundCGColor)
+            pdf.setFillColor(background ?? Self.pageBackgroundCGColor)
             pdf.fill(mediaBox)
             renderInContext(pdf)
             pdf.endPDFPage()

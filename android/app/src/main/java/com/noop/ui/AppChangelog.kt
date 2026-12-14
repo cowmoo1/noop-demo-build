@@ -26,7 +26,7 @@ object AppChangelog {
      * Bump this when you add a release below. The "What's New" sheet shows automatically when the
      * stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
      */
-    const val CURRENT_VERSION = "12.2.1"
+    const val CURRENT_VERSION = "12.2.2"
 
     data class Release(
         val version: String,
@@ -37,6 +37,16 @@ object AppChangelog {
 
     /** Newest first. */
     val releases: List<Release> = listOf(
+        Release(
+            version = "12.2.2",
+            title = uiString(R.string.l10n_app_changelog_a_heart_summary_for_your_doctor_2d8a3ec1),
+            date = "December 2026",
+            items = listOf(
+                "**Heart summary PDF.** In Trends, make a printable page of resting heart rate, HRV, breathing, workout heart rate and heart-rate recovery, comparing the start and end of the last 90 days, 6 months or year, with questions to bring to your appointment.",
+                "**Supplement import fixes.** Re-importing the same CSV no longer lowers or doubles your counts, and imported days stay on your history.",
+                "**Food estimates retry.** Meals waiting for a calorie estimate try again when you open the food log.",
+            ),
+        ),
         Release(
             version = "12.2.1",
             title = uiString(R.string.l10n_app_changelog_catch_up_your_supplements_log_31e0f752),

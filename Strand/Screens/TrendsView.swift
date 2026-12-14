@@ -49,6 +49,7 @@ struct TrendsView: View {
     // #436 — shareable offline trends report (PDF over a date range). The sheet owns its
     // own range picker; this just presents it with the loaded history.
     @State private var showingReport = false
+    @State private var showingHeartSummary = false
     /// Current appearance, passed into the off-screen recap render so the shared PNG matches the app.
     @Environment(\.colorScheme) private var colorScheme
 
@@ -330,6 +331,8 @@ struct TrendsView: View {
                             .staggeredAppear(index: 6)
                         exportReportRow
                             .staggeredAppear(index: 7)
+                        heartSummaryRow
+                            .staggeredAppear(index: 8)
                     }
                 }
             }
@@ -337,6 +340,10 @@ struct TrendsView: View {
         // #436 — present the offline trends-report exporter (range picker + PDF export).
         .sheet(isPresented: $showingReport) {
             TrendsReportSheet(days: repo.days)
+        }
+        // 12.2.2 — one-page heart and exercise summary for a clinician (white printable PDF).
+        .sheet(isPresented: $showingHeartSummary) {
+            HeartSummarySheet(days: repo.days)
         }
         // #732 — load the resolved sleep_performance series so Rest plots the SAME composite the Today
         // Rest score uses (not raw efficiency). Mirrors TodayView's restScore read. Keyed on the day
@@ -577,6 +584,31 @@ struct TrendsView: View {
                 // a quiet raised capsule that reads as the card action, not the one primary on the page).
                 NoopButton("Export", systemImage: "square.and.arrow.up", kind: .secondary) {
                     showingReport = true
+                }
+                .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Opens the clinician heart summary (12.2.2). Same card shape as the trends report row.
+    private var heartSummaryRow: some View {
+        NoopCard(tint: StrandPalette.accent) {
+            HStack(spacing: NoopMetrics.space3) {
+                Image(systemName: "heart.text.square")
+                    .font(StrandFont.title2)
+                    .foregroundStyle(StrandPalette.accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                    Text("Heart summary for your doctor").strandOverline()
+                    Text("A printable page of resting HR, HRV, breathing, workout heart rate and recovery, with questions to bring to your appointment.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: NoopMetrics.space2)
+                NoopButton("Create", systemImage: "heart.text.square", kind: .secondary) {
+                    showingHeartSummary = true
                 }
                 .fixedSize()
             }
