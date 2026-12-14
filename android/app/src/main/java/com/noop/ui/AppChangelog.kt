@@ -26,7 +26,7 @@ object AppChangelog {
      * Bump this when you add a release below. The "What's New" sheet shows automatically when the
      * stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
      */
-    const val CURRENT_VERSION = "12.1.9"
+    const val CURRENT_VERSION = "12.2.1"
 
     data class Release(
         val version: String,
@@ -37,6 +37,15 @@ object AppChangelog {
 
     /** Newest first. */
     val releases: List<Release> = listOf(
+        Release(
+            version = "12.2.1",
+            title = uiString(R.string.l10n_app_changelog_catch_up_your_supplements_log_31e0f752),
+            date = "December 2026",
+            items = listOf(
+                "**Backfill a missed day.** In the last 7 days, tap Backfill to mark that day's whole plan as taken, or Top up to finish a partly ticked day.",
+                "**Import from CSV.** Bring in the shared supplement table, or any file with date and supplement columns. Matching names fold onto your list and new ones are added.",
+            ),
+        ),
         Release(
             version = "12.1.9",
             title = uiString(R.string.l10n_app_changelog_log_food_by_typing_it_a6b787c9),

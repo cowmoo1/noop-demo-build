@@ -2861,4 +2861,5 @@
     <string name="today_customize_live_session_availability">Apparaît aujourd’hui si les sessions en direct sont activées dans Paramètres ou si une session est active.</string>
     <string name="l10n_app_changelog_today_your_way_heart_rate_any_5e1308b3">Aujourd\'hui à votre façon, fréquence cardiaque lisible par toute application, et l\'italien</string>
     <string name="l10n_app_changelog_log_food_by_typing_it_a6b787c9">Log food by typing it</string>
+    <string name="l10n_app_changelog_catch_up_your_supplements_log_31e0f752">Catch up your supplements log</string>
 </resources>
