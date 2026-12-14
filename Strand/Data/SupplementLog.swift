@@ -23,7 +23,11 @@ struct Supplement: Codable, Equatable, Identifiable, Sendable {
 
     init(id: UUID = UUID(), name: String, dose: String = "", timesPerDay: Int = 1, createdAt: Date = Date()) {
         self.id = id; self.name = name; self.dose = dose
-        self.timesPerDay = max(1, min(6, timesPerDay)); self.createdAt = createdAt
+        self.timesPerDay = max(1, min(6, timesPerDay))
+        // Truncate to whole seconds: the log is encoded with .secondsSince1970, and a
+        // sub-second createdAt can come back a fraction off, which would break state equality
+        // after a backup round-trip. Whole seconds encode and decode exactly.
+        self.createdAt = Date(timeIntervalSince1970: createdAt.timeIntervalSince1970.rounded())
     }
 }
 

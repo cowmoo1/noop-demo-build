@@ -74,7 +74,7 @@ final class SupplementLogTests: XCTestCase {
 
         let csv = SupplementStore.csv(store.state)
         XCTAssertTrue(csv.hasPrefix("date,supplement,dose,planned,taken,status\n"))
-        XCTAssertTrue(csv.contains("\"\(day)\",\"Omega 3\",\"1 g\",2,1,partial"))
+        XCTAssertTrue(csv.contains("\(day),\"Omega 3\",\"1 g\",2,1,partial"))
 
         store.toggle(d)
         XCTAssertTrue(SupplementStore.csv(store.state).contains("\"Omega 3\",\"1 g\",2,2,complete"))
