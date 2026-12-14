@@ -38,6 +38,8 @@ struct CoachView: View {
     @FocusState private var composerFocused: Bool
     /// 12.1.8: the food-photo calorie log sheet, opened from the composer's fork-and-knife button.
     @State private var showFoodLog = false
+    @State private var draftSaveTask: Task<Void, Never>?
+    @State private var voiceBaseDraft = ""
 
     /// K2: confirmation gate for the destructive "Clear conversation" toolbar action.
     @State private var showClearConfirm = false
@@ -200,8 +202,22 @@ struct CoachView: View {
             await coach.send(prompt)
         }
         // K15: persist the composer draft so it survives an app relaunch.
+        // 12.1.8: debounced, so typing doesn't write to disk (and wake every settings observer) per key.
         .onChangeCompat(of: draft) { newValue in
-            UserDefaults.standard.set(newValue, forKey: Self.draftKey)
+            draftSaveTask?.cancel()
+            if newValue.isEmpty {
+                UserDefaults.standard.set("", forKey: Self.draftKey)
+                return
+            }
+            draftSaveTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled else { return }
+                UserDefaults.standard.set(newValue, forKey: Self.draftKey)
+            }
+        }
+        .onDisappear {
+            draftSaveTask?.cancel()
+            UserDefaults.standard.set(draft, forKey: Self.draftKey)
         }
         // K14: haptic feedback when a reply arrives (sending goes true → false).
         .onChangeCompat(of: coach.sending) { isSending in
@@ -509,7 +525,12 @@ struct CoachView: View {
                         // `maxStoredMessages` cap the transcript is already bounded, this keeps render cost flat.
                         LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(coach.messages) { message in
-                                bubble(message).id(message.id)
+                                // 12.1.8: typing lag fix. Each keystroke re-runs this screen's body; without
+                                // this wrapper every reply's Markdown was re-parsed and re-laid-out per key.
+                                // The wrapper skips a bubble whose message hasn't changed.
+                                CoachBubbleHost(message: message) { AnyView(bubble(message)) }
+                                    .equatable()
+                                    .id(message.id)
                             }
                             if coach.sending {
                                 typingIndicator.id("typing")
@@ -913,14 +934,19 @@ struct CoachView: View {
         !coach.sending && (canUseVoice || voiceInput.authorization == .notDetermined)
     }
 
+    private static func joinDraft(_ base: String, _ spoken: String) -> String {
+        let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return b.isEmpty ? spoken : "\(b) \(spoken)"
+    }
+
     private func toggleVoice() {
         if voiceInput.isRecording {
+            let base = voiceBaseDraft
             voiceInput.stopTranscribing { finalText in
                 let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    // Append to the draft (not replace) so a user can speak into existing text.
-                    draft = draft.isEmpty ? trimmed : "\(draft) \(trimmed)"
-                }
+                // 12.1.8: build from the text that was there BEFORE recording. The live partials already
+                // wrote into `draft`, so appending to `draft` here doubled the spoken words.
+                if !trimmed.isEmpty { draft = Self.joinDraft(base, trimmed) }
             }
         } else {
             // First tap with undetermined permission triggers the system prompt; if granted,
@@ -928,14 +954,17 @@ struct CoachView: View {
             if voiceInput.authorization == .notDetermined {
                 voiceInput.requestAuthorization { state in
                     if state == .authorized {
+                        voiceBaseDraft = draft
                         voiceInput.startTranscribing { partial in
-                            draft = partial
+                            draft = Self.joinDraft(voiceBaseDraft, partial)
                         }
                     }
                 }
             } else {
+                voiceBaseDraft = draft
                 voiceInput.startTranscribing { partial in
-                    draft = partial
+                    // 12.1.8: keep what was typed before the mic started (partials used to replace it).
+                    draft = Self.joinDraft(voiceBaseDraft, partial)
                 }
             }
         }
@@ -1017,4 +1046,13 @@ struct CoachView: View {
             }
         }
     }
+}
+
+
+/// 12.1.8: lets SwiftUI skip re-rendering a chat bubble whose message is unchanged (see `transcript`).
+private struct CoachBubbleHost: View, Equatable {
+    let message: ChatMessage
+    let content: () -> AnyView
+    static func == (l: CoachBubbleHost, r: CoachBubbleHost) -> Bool { l.message == r.message }
+    var body: some View { content() }
 }
