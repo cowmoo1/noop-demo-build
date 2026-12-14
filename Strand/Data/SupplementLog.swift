@@ -72,15 +72,17 @@ final class SupplementStore: ObservableObject {
 
     /// Tick one dose off. Tapping a row that is already complete undoes one instead, so a mistaken
     /// tap on a done row is always recoverable with one more tap.
-    func toggle(_ supplement: Supplement, day: String = Repository.dayString(Date())) {
+    func toggle(_ supplement: Supplement, day: String? = nil) {
+        let day = day ?? Repository.dayString(Date())
         let had = dosesTaken(supplement, day: day)
         if had >= supplement.timesPerDay { setTaken(had - 1, for: supplement, day: day) }
         else { setTaken(had + 1, for: supplement, day: day) }
     }
 
     /// Undo one dose (never below zero).
-    func undo(_ supplement: Supplement, day: String = Repository.dayString(Date())) {
-        setTaken(max(0, dosesTaken(supplement, day: day) - 1), for: supplement, day: day)
+    func undo(_ supplement: Supplement, day: String? = nil) {
+        setTaken(max(0, dosesTaken(supplement, day: day ?? Repository.dayString(Date())) - 1),
+                 for: supplement, day: day ?? Repository.dayString(Date()))
     }
 
     private func setTaken(_ count: Int, for supplement: Supplement, day: String) {
