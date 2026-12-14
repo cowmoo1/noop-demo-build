@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.9"
+    static let currentVersion = "12.2.0"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,17 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.0",
+            title: "A supplements log you tick off",
+            date: "December 2026",
+            items: [
+                "**Preload your supplements once.** Name, the dose as printed on the bottle, and how many doses a day — then the list is there every morning, next to the food log in the Coach.",
+                "**Tick doses off as you take them.** One tap marks a dose taken and the circle fills; tapping a finished row undoes one. Today's header shows how much of the day's plan is done at a glance.",
+                "**The Coach knows your supplements.** The last 3 days of taken and missed doses go into the Coach's context, alongside your food log.",
+                "**Backup and table.** The list and its history ride your .noopbak backups, and the whole log shares as a CSV table from the bottom of the Supplements screen.",
+            ]
+        ),
         Release(
             version: "12.1.9",
             title: "Log food by typing it",

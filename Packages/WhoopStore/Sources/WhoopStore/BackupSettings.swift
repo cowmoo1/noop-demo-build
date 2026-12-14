@@ -70,6 +70,9 @@ public enum BackupSettings {
         // 12.1.8 (fork): the food-photo log entries, a JSON array string. Apple-only for now; Android
         // drops the unknown key on restore, as the contract intends.
         "food.log": .string,
+        // 12.2.0 (fork): the supplements log (list + per-day taken counts), a JSON object string.
+        // Apple-only like food.log; Android drops the unknown key on restore.
+        "supplement.log": .string,
     ]
 
     /// Canonical JSON key → this platform's UserDefaults key. Identity everywhere except
@@ -90,6 +93,7 @@ public enum BackupSettings {
         "dayCycle.mode": "noop.dayCycleMode",
         "today.hostedCards": "today.hostedCards",
         "food.log": "food.log",
+        "supplement.log": "supplement.log",
     ]
 
     // MARK: - Snapshot / apply (UserDefaults boundary)

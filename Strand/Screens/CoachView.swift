@@ -38,6 +38,8 @@ struct CoachView: View {
     @FocusState private var composerFocused: Bool
     /// 12.1.8: the food-photo calorie log sheet, opened from the composer's fork-and-knife button.
     @State private var showFoodLog = false
+    /// 12.2.0: the supplements log sheet, opened from the composer's pills button.
+    @State private var showSupplements = false
     @State private var draftSaveTask: Task<Void, Never>?
     @State private var voiceBaseDraft = ""
 
@@ -833,6 +835,24 @@ struct CoachView: View {
                 FoodLogView()
                     .environmentObject(coach)
                     .environmentObject(repo)
+            }
+
+            // 12.2.0: the supplements log — preloaded daily doses, ticked off as they're taken.
+            Button {
+                composerFocused = false
+                showSupplements = true
+            } label: {
+                Image(systemName: "pills")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .background(StrandPalette.surfaceInset,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Supplements")
+            .sheet(isPresented: $showSupplements) {
+                SupplementLogView()
             }
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.

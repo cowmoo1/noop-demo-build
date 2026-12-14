@@ -963,6 +963,8 @@ final class AICoachEngine: ObservableObject {
         if let line = await stressIndexLine() { ctx += "\n\n" + line }
         let food = Self.foodLogBlock(FoodLogStore.shared.entries)
         if !food.isEmpty { ctx += "\n\n" + food }
+        let supps = Self.supplementLogBlock(SupplementStore.shared.state)
+        if !supps.isEmpty { ctx += "\n\n" + supps }
         if includeOnDeviceSignals {
             let block = await onDeviceSignalsBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
@@ -987,6 +989,29 @@ final class AICoachEngine: ObservableObject {
             lines.append(s)
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// The supplements log, last 3 days: the plan plus what was actually taken each day.
+    static func supplementLogBlock(_ state: SupplementState, now: Date = Date()) -> String {
+        guard !state.supplements.isEmpty, !state.taken.isEmpty else { return "" }
+        let cal = Calendar.current
+        var lines = ["SUPPLEMENT LOG, last 3 days (planned doses per day, then taken):"]
+        var anyDay = false
+        for offset in 0..<3 {
+            let date = cal.date(byAdding: .day, value: -offset, to: cal.startOfDay(for: now)) ?? now
+            let key = Repository.dayString(date)
+            var parts: [String] = []
+            for s in state.supplements.sorted(by: { $0.name < $1.name }) {
+                let n = state.taken[key]?[s.id.uuidString] ?? 0
+                if n > 0 { parts.append("\(s.name) \(s.dose): \(min(n, s.timesPerDay))/\(s.timesPerDay) taken") }
+                else if offset == 0 { continue }  // today just started; a silent morning is not a miss
+                else { parts.append("\(s.name) \(s.dose): none taken") }
+            }
+            guard !parts.isEmpty else { continue }
+            lines.append("  \(key): " + parts.joined(separator: "; "))
+            anyDay = true
+        }
+        return anyDay ? lines.joined(separator: "\n") : ""
     }
 
     /// One derived stress line for the coach context: the Baevsky Stress Index over TODAY's R-R, read
