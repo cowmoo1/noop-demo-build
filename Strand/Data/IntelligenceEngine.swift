@@ -1108,7 +1108,7 @@ final class IntelligenceEngine: ObservableObject {
         // the construction stays a plain value list. Add or reorder here and add or reorder there:
         // `changedConfigField` refuses to name anything when the counts disagree, but it cannot see a
         // REORDER, which would quietly label the wrong field.
-        let dayCacheConfigSig = [
+        let dayCacheConfigSigParts: [String] = [
             String(describing: baselines1.hrv),
             String(describing: baselines1.restingHR),
             String(up.age.bitPattern), up.sex, String(up.stepTicksPerStep.bitPattern),
@@ -1126,7 +1126,8 @@ final class IntelligenceEngine: ObservableObject {
             // window of days scored by a recipe the user just turned off, with nothing to explain it.
             "\(effortMethodGlobal)",
             dayCycleMode.rawValue,
-        ].joined(separator: "|")
+        ]
+        let dayCacheConfigSig = dayCacheConfigSigParts.joined(separator: "|")
         // Drop the whole cache on a config change, then snapshot it into a Sendable `let` for the detached
         // loop (the engine is @MainActor; the loop can't touch `self`). The loop returns the updated cache
         // and we write it back after `.value`.
