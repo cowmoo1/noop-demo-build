@@ -89,4 +89,95 @@ final class SupplementLogTests: XCTestCase {
         let back = try JSONDecoder.foodLog.decode(SupplementState.self, from: data)
         XCTAssertEqual(back, state)
     }
+
+    // MARK: - 12.2.1: backfill and CSV import
+
+    func testSetDosesTakenClampsToThePlan() {
+        let store = makeStore()
+        let d = Supplement(name: "Vitamin D", dose: "2000 IU", timesPerDay: 2)
+        store.upsert(d)
+        let day = Repository.dayString(Date())
+
+        store.setDosesTaken(5, for: d, day: day)
+        XCTAssertEqual(store.dosesTaken(d, day: day), 2)
+        store.setDosesTaken(-1, for: d, day: day)
+        XCTAssertEqual(store.dosesTaken(d, day: day), 0)
+        store.setDosesTaken(1, for: d, day: day)
+        XCTAssertEqual(store.dosesTaken(d, day: day), 1)
+    }
+
+    func testImportCSVMatchesExistingNamesAndAddsNewOnes() {
+        let store = makeStore()
+        let existing = Supplement(name: "Vitamin D", dose: "2000 IU", timesPerDay: 1)
+        store.upsert(existing)
+
+        let csv = """
+        date,supplement,dose,planned,taken,status
+        2026-12-10,vitamin d,2000 IU,1,1,complete
+        2026-12-10,Magnesium,400 mg,1,0,not taken
+        2026-12-11,"Omega 3","1 g",2,2,complete
+        """
+        let result = store.applyImport(csv)
+        let state = store.state
+
+        XCTAssertEqual(result.supplementsMatched, 1, "case-insensitive name fold must match Vitamin D")
+        XCTAssertEqual(result.supplementsAdded, 2)
+        XCTAssertEqual(result.daysImported, 2)
+        XCTAssertEqual(result.dosesRecorded, 3)
+        XCTAssertEqual(result.earliestDay, "2026-12-10")
+        XCTAssertEqual(result.latestDay, "2026-12-11")
+
+        let byName = Dictionary(state.supplements.map { ($0.name.lowercased(), $0) },
+                                uniquingKeysWith: { a, _ in a })
+        // The matched row lands on the EXISTING supplement's id — no duplicate history.
+        XCTAssertEqual(store.dosesTaken(existing, day: "2026-12-10"), 1)
+        XCTAssertEqual(byName["magnesium"]?.dose, "400 mg")
+        XCTAssertEqual(byName["omega 3"]?.timesPerDay, 2)
+        XCTAssertEqual(store.dosesTaken(byName["omega 3"]!, day: "2026-12-11"), 2)
+    }
+
+    func testImportCSVSkipsUnreadableRowsAndCountsThem() {
+        let store = makeStore()
+        let csv = """
+        date,supplement,taken
+        2026-12-10,Creatine,1
+        not-a-date,Creatine,1
+        2026-12-11,,1
+        2026-12-12,Zinc,1
+        """
+        var state = store.state
+        let result = SupplementStore.importCSV(csv, into: &state)
+        XCTAssertEqual(result.daysImported, 2)
+        XCTAssertEqual(result.skippedRows, 2, "a bad date and a blank name are skipped, never guessed")
+    }
+
+    func testImportCSVDuplicateDayLastRowWins() {
+        let store = makeStore()
+        let csv = """
+        date,supplement,taken
+        2026-12-10,Creatine,0
+        2026-12-10,Creatine,1
+        """
+        var state = store.state
+        SupplementStore.importCSV(csv, into: &state)
+        let creatine = state.supplements.first { $0.name == "Creatine" }!
+        XCTAssertEqual(state.taken["2026-12-10"]?[creatine.id.uuidString], 1)
+    }
+
+    func testImportCSVRoundTripsTheAppExport() {
+        let store = makeStore()
+        let d = Supplement(name: "Omega 3", dose: "1 g", timesPerDay: 2)
+        store.upsert(d)
+        let day = Repository.dayString(Date())
+        store.setDosesTaken(1, for: d, day: day)
+
+        // Export → wipe → import must land the same counts on the same supplement.
+        let csv = SupplementStore.csv(store.state)
+        var fresh = SupplementState()
+        let result = SupplementStore.importCSV(csv, into: &fresh)
+        XCTAssertEqual(result.supplementsMatched, 0, "a fresh state knows nothing yet")
+        XCTAssertEqual(fresh.supplements.count, 1)
+        XCTAssertEqual(fresh.supplements[0].name, "Omega 3")
+        XCTAssertEqual(fresh.taken[day]?[fresh.supplements[0].id.uuidString], 1)
+    }
 }

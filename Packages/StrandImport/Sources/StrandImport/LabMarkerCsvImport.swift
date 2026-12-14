@@ -127,6 +127,19 @@ public enum LabMarkerCsvImport {
         parseTable(CSVTable(text: text), maxRows: maxRows)
     }
 
+    /// Public day canonicalisation for other importers (e.g. the supplements CSV, 12.2.1):
+    /// a date cell → `yyyy-MM-dd`, or nil when unreadable. Same rules as the markers importer.
+    public static func publicCanonicalDay(_ raw: String) -> String? {
+        canonicalDay(raw)
+    }
+
+    /// The shared CSV reader, exposed for the app target (`CSVTable` itself is package-internal).
+    /// Headers come back normalised ("Doses per day" → `doses_per_day`).
+    public static func publicTable(_ text: String) -> (headers: [String], rows: [[String: String]]) {
+        let table = CSVTable(text: text)
+        return (table.normalizedHeaders, table.rows)
+    }
+
     // MARK: - Core (row cap injectable for tests)
 
     static func parseTable(_ table: CSVTable, maxRows: Int) -> LabMarkerCsvResult {

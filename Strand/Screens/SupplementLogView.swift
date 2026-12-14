@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Supplements screen (12.2.0)
 //
@@ -13,6 +14,13 @@ struct SupplementLogView: View {
 
     @State private var editing: Supplement?
     @State private var adding = false
+    /// CSV import (12.2.1): the macOS picker presentation, the busy flag and the last result line.
+    #if os(macOS)
+    @State private var showingCsvImporter = false
+    #endif
+    @State private var csvImporting = false
+    @State private var csvSummary: String?
+    @State private var csvFailed = false
 
     var body: some View {
         NavigationStack {
@@ -20,6 +28,7 @@ struct SupplementLogView: View {
                 todaySection
                 if !store.supplements.isEmpty { historySection }
                 manageSection
+                importSection
                 if !store.state.taken.isEmpty {
                     Section { ShareLink("Share supplement table (CSV)", item: SupplementStore.csv(store.state)) }
                 }
@@ -40,6 +49,13 @@ struct SupplementLogView: View {
                     store.upsert(saved)
                 } onDelete: {}
             }
+            #if os(macOS)
+            .fileImporter(isPresented: $showingCsvImporter,
+                          allowedContentTypes: [.commaSeparatedText, .plainText],
+                          allowsMultipleSelection: false) { result in
+                if case let .success(urls) = result, let url = urls.first { importCSV(url: url) }
+            }
+            #endif
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 360)
@@ -104,13 +120,98 @@ struct SupplementLogView: View {
                 HStack {
                     Text(day)
                     Spacer()
-                    Text(taken == 0 ? "not taken" : "\(taken) of \(planned)").monospacedDigit()
-                        .foregroundStyle(taken == 0 ? Color.secondary : (taken >= planned ? Color.green : Color.primary))
+                    // Backfill (12.2.1): every history row gets the control — a day nobody ticked is
+                    // filled in after the fact, and a partial day can be topped up to the full plan.
+                    if taken == 0 {
+                        Button("Backfill") { backfill(day: day) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        Text("\(taken) of \(planned)").monospacedDigit()
+                            .foregroundStyle(taken >= planned ? Color.green : Color.primary)
+                        if taken < planned {
+                            Button("Top up") { backfill(day: day) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
         } header: {
             Text("Last 7 days")
+        } footer: {
+            Text("Forgot to tick a day? Backfill marks the whole plan taken. Top up completes a partly ticked day.")
+                .font(.caption)
         }
+    }
+
+    /// Mark every supplement's full daily plan taken for `day`. Topping up a partial day keeps the
+    /// doses already ticked (the max of what's recorded and the plan), so nothing is lost.
+    private func backfill(day: String) {
+        for s in store.supplements {
+            let current = store.dosesTaken(s, day: day)
+            store.setDosesTaken(max(current, s.timesPerDay), for: s, day: day)
+        }
+    }
+
+    // MARK: - CSV import (12.2.1)
+
+    @ViewBuilder private var importSection: some View {
+        Section {
+            Button {
+                presentCsvImporter()
+            } label: {
+                Label(csvImporting ? "Importing…" : "Import from CSV…", systemImage: "square.and.arrow.down")
+            }
+            .disabled(csvImporting)
+            if let s = csvSummary {
+                Text(s)
+                    .font(.caption)
+                    .foregroundStyle(csvFailed ? Color.red : Color.secondary)
+            }
+        } header: {
+            Text("Bring in a CSV")
+        } footer: {
+            Text("Accepts the shared supplement table (date, supplement, dose, planned, taken) or any file with those columns. Names that match fold onto your list; new names are added. Rows with 0 taken record the day as not taken.")
+                .font(.caption)
+        }
+    }
+
+    private func presentCsvImporter() {
+        #if os(iOS)
+        Task {
+            guard let url = await DocumentPicker.importFile([.commaSeparatedText, .plainText]) else { return }
+            importCSV(url: url)
+        }
+        #else
+        showingCsvImporter = true
+        #endif
+    }
+
+    private func importCSV(url: URL) {
+        csvImporting = true
+        csvSummary = nil
+        csvFailed = false
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            // Spreadsheet exports are not always UTF-8; Latin-1 decodes any byte.
+            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+            let result = store.applyImport(text)
+            guard result.daysImported > 0 else {
+                csvSummary = "No usable rows found. Check the file has date and supplement columns."
+                csvFailed = true
+                csvImporting = false
+                return
+            }
+            csvSummary = result.summary
+            csvFailed = false
+        } catch {
+            csvSummary = "Import failed: \(error.localizedDescription)"
+            csvFailed = true
+        }
+        csvImporting = false
     }
 
     @ViewBuilder private var manageSection: some View {
