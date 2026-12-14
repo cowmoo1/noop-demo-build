@@ -961,11 +961,32 @@ final class AICoachEngine: ObservableObject {
         // with consent on), so it rides the SAME consent + text-only channel as the HRV/RHR summary, a
         // derived number, never raw R-R egress. Omitted when there aren't enough clean beats yet.
         if let line = await stressIndexLine() { ctx += "\n\n" + line }
+        let food = Self.foodLogBlock(FoodLogStore.shared.entries)
+        if !food.isEmpty { ctx += "\n\n" + food }
         if includeOnDeviceSignals {
             let block = await onDeviceSignalsBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
         }
         return ctx
+    }
+
+    /// The last 3 days of the food log: the user's own words plus any estimate.
+    static func foodLogBlock(_ entries: [FoodEntry], now: Date = Date()) -> String {
+        let recent = entries.filter { now.timeIntervalSince($0.at) < 3 * 86_400 }.prefix(40)
+        guard !recent.isEmpty else { return "" }
+        var lines = ["FOOD LOG, last 3 days (newest first; calories are rough estimates):"]
+        for e in recent {
+            var s = "  \(Repository.dayString(e.at)) \(e.name)"
+            if e.isPending {
+                s += " (no estimate yet)"
+            } else {
+                s += ", \(Int(e.kcal.rounded())) kcal"
+                if let p = e.proteinG { s += ", protein \(Int(p.rounded())) g" }
+                if let n = e.note, !n.isEmpty, n != e.name { s += " (typed: \(n))" }
+            }
+            lines.append(s)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// One derived stress line for the coach context: the Baevsky Stress Index over TODAY's R-R, read

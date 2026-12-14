@@ -42,6 +42,23 @@ final class FoodPhotoEstimatorTests: XCTestCase {
         XCTAssertFalse(t.hasCarbs)
     }
 
+    @MainActor
+    func testPendingNotesStayOutOfTotalsAndGoToTheTable() {
+        let d = Date()
+        let list = [FoodEntry(at: d, name: "eggs, \"big\"", kcal: 0, source: "note", note: "eggs, \"big\""),
+                    FoodEntry(at: d, name: "Toast", kcal: 90, source: "ai-text")]
+        XCTAssertEqual(FoodLogMath.totals(list).kcal, 90)
+        let csv = FoodLogStore.csv(list)
+        XCTAssertTrue(csv.hasPrefix("date,time,typed,item"))
+        XCTAssertTrue(csv.contains("\"eggs, \"\"big\"\"\""))
+    }
+
+    func testOldEntriesStillDecode() throws {
+        let old = #"[{"at":0,"edited":false,"id":"00000000-0000-0000-0000-000000000001","kcal":95,"name":"Apple","source":"manual"}]"#
+        let list = try JSONDecoder.foodLog.decode([FoodEntry].self, from: Data(old.utf8))
+        XCTAssertNil(list.first?.note)
+    }
+
     func testUserPromptCarriesScaleWeightAndNote() {
         let p = FoodPhotoEstimator.userPrompt(note: "fried in butter", scaleGrams: 212.4)
         XCTAssertTrue(p.contains("212 g"))

@@ -40,8 +40,10 @@ enum FoodPhotoEstimator {
     """
 
     /// The user prompt: the user's note and/or a weight they typed override what the model would guess.
-    static func userPrompt(note: String, scaleGrams: Double?) -> String {
-        var s = "Estimate the food in this photo."
+    static func userPrompt(note: String, scaleGrams: Double?, hasPhoto: Bool = true) -> String {
+        var s = hasPhoto ? "Estimate the food in this photo."
+            : "There is no photo. Estimate the food from the user's words alone, assuming typical portions "
+              + "for anything without an amount. Never reply with no items if any food or drink is named."
         if let g = scaleGrams, g > 0 {
             s += " The user weighed it: \(Int(g.rounded())) g total. Use this weight (split across items if there are several)."
         }
@@ -52,24 +54,23 @@ enum FoodPhotoEstimator {
 
     /// Build the provider-specific request.
     static func request(provider: AIProvider, key: String, model: String,
-                        imageJPEGBase64: String, prompt: String) throws -> URLRequest {
-        let dataURI = "data:image/jpeg;base64,\(imageJPEGBase64)"
+                        imageJPEGBase64: String?, prompt: String) throws -> URLRequest {
+        let dataURI = imageJPEGBase64.map { "data:image/jpeg;base64,\($0)" }
         var req: URLRequest
         var body: [String: Any]
         switch provider {
         case .openAI, .custom:
             if provider == .custom { try AIProvider.guardCustomBaseURL() }
             req = URLRequest(url: provider.endpoint)
+            var parts: [[String: Any]] = [["type": "text", "text": prompt]]
+            if let dataURI { parts.append(["type": "image_url", "image_url": ["url": dataURI]]) }
             body = [
                 "model": model,
                 "messages": [
                     ["role": "system", "content": instruction],
-                    ["role": "user", "content": [
-                        ["type": "text", "text": prompt],
-                        ["type": "image_url", "image_url": ["url": dataURI]]
-                    ]]
+                    ["role": "user", "content": parts]
                 ],
-                "max_tokens": 1200
+                "max_tokens": 3000
             ]
             if provider == .openAI {
                 // Current OpenAI models want max_completion_tokens and default temperature.
@@ -84,15 +85,16 @@ enum FoodPhotoEstimator {
             req = URLRequest(url: provider.endpoint)
             req.setValue(key, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            var parts: [[String: Any]] = [["type": "text", "text": prompt]]
+            if let b64 = imageJPEGBase64 {
+                parts.insert(["type": "image",
+                              "source": ["type": "base64", "media_type": "image/jpeg", "data": b64]], at: 0)
+            }
             body = [
                 "model": model,
-                "max_tokens": 1200,
+                "max_tokens": 3000,
                 "system": instruction,
-                "messages": [["role": "user", "content": [
-                    ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
-                                                 "data": imageJPEGBase64]],
-                    ["type": "text", "text": prompt]
-                ]]]
+                "messages": [["role": "user", "content": parts]]
             ]
         case .gemini:
             guard let url = URL(string: "\(AIProvider.gemini.endpoint.absoluteString)/\(model):generateContent") else {
@@ -100,12 +102,11 @@ enum FoodPhotoEstimator {
             }
             req = URLRequest(url: url)
             req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            var parts: [[String: Any]] = [["text": prompt]]
+            if let b64 = imageJPEGBase64 { parts.append(["inline_data": ["mime_type": "image/jpeg", "data": b64]]) }
             body = [
                 "system_instruction": ["parts": [["text": instruction]]],
-                "contents": [["role": "user", "parts": [
-                    ["text": prompt],
-                    ["inline_data": ["mime_type": "image/jpeg", "data": imageJPEGBase64]]
-                ]]],
+                "contents": [["role": "user", "parts": parts]],
                 "generationConfig": ["temperature": 0.2, "maxOutputTokens": 4096,
                                      "responseMimeType": "application/json"]
             ]
@@ -180,13 +181,14 @@ enum FoodPhotoEstimator {
 }
 
 extension AICoachEngine {
-    /// Estimate the food in one photo with the Coach's current provider, key and model.
-    func estimateFood(imageJPEGBase64: String, scaleGrams: Double?, note: String) async throws -> [FoodEstimateItem] {
+    /// Estimate the food from a photo and/or the user's words with the Coach's current provider, key and model.
+    func estimateFood(imageJPEGBase64: String?, scaleGrams: Double?, note: String) async throws -> [FoodEstimateItem] {
         guard CoachBriefScheduler.coachMasterEnabled else { throw AICoachError.network("The Coach is switched off in Settings.") }
         guard let key = resolvedKey else { throw AICoachError.noKey }
         let req = try FoodPhotoEstimator.request(
             provider: provider, key: key, model: model, imageJPEGBase64: imageJPEGBase64,
-            prompt: FoodPhotoEstimator.userPrompt(note: note, scaleGrams: scaleGrams))
+            prompt: FoodPhotoEstimator.userPrompt(note: note, scaleGrams: scaleGrams,
+                                                  hasPhoto: imageJPEGBase64 != nil))
         let json = try await performRequest(req, session: session)
         guard let text = FoodPhotoEstimator.replyText(json), let items = FoodPhotoEstimator.parse(text) else {
             throw emptyReplyError(json)

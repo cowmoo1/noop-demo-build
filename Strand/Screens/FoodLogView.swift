@@ -8,10 +8,9 @@ import UIKit
 
 // MARK: - Food log screen (12.1.8)
 //
-// Opened from the fork-and-knife button in the Coach composer. Snap a photo (or pick one), optionally
-// type the scale weight or a note, and the Coach's AI estimates each item; NOOP multiplies grams by
-// kcal/100 g itself. Review, edit, save. The photo is held only in memory for the request and is
-// discarded as soon as the estimate returns (or the sheet closes): it is never saved.
+// Opened from the fork-and-knife button in the Coach composer. Type what you ate (a photo is optional)
+// and Save: the words are stored at once and the Coach's AI fills in the numbers afterwards. Tap an
+// entry to change it. The photo is held only in memory for the request: it is never saved.
 
 /// String-backed editable copy of an entry, so every number can be typed freely and left blank.
 struct FoodDraft: Identifiable, Equatable {
@@ -26,6 +25,7 @@ struct FoodDraft: Identifiable, Equatable {
     var at = Date()
     var source = "manual"
     var original: FoodEntry?
+    var note: String?
 
     static func num(_ s: String) -> Double? {
         let t = s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
@@ -47,6 +47,8 @@ struct FoodDraft: Identifiable, Equatable {
         id = entry.id; name = entry.name; grams = Self.str(entry.grams); kcalPer100g = Self.str(entry.kcalPer100g)
         kcal = Self.str(entry.kcal); protein = Self.str(entry.proteinG); carbs = Self.str(entry.carbsG)
         fat = Self.str(entry.fatG); at = entry.at; source = entry.source; original = entry
+        note = entry.note
+        if entry.isPending { kcal = "" }
     }
 
     /// Re-run the per-gram math after grams or kcal/100 g changed.
@@ -56,14 +58,19 @@ struct FoodDraft: Identifiable, Equatable {
         }
     }
 
-    var isValid: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && Self.num(kcal) != nil }
+    var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespaces).isEmpty && (source == "note" || Self.num(kcal) != nil)
+    }
 
     func entry(aiSuggested: FoodDraft?) -> FoodEntry {
         let e = FoodEntry(id: id, at: at, name: name.trimmingCharacters(in: .whitespaces),
                           grams: Self.num(grams), kcalPer100g: Self.num(kcalPer100g),
                           kcal: Self.num(kcal) ?? 0, proteinG: Self.num(protein), carbsG: Self.num(carbs),
-                          fatG: Self.num(fat), source: source, edited: false)
+                          fatG: Self.num(fat),
+                          source: source == "note" && Self.num(kcal) != nil ? "manual" : source,
+                          edited: false, note: note)
         var out = e
+        if out.isPending { out.note = out.name }
         if let o = original { out.edited = o.edited || o != withoutEditFlag(e, like: o) }
         else if let s = aiSuggested { out.edited = s.name != name || s.grams != grams || s.kcal != kcal
                                        || s.protein != protein || s.carbs != carbs || s.fat != fat }
@@ -97,22 +104,19 @@ struct FoodLogView: View {
     @ObservedObject private var store = FoodLogStore.shared
     @Environment(\.dismiss) private var dismiss
 
+    @State private var text = ""
     @State private var scaleGrams = ""
-    @State private var note = ""
+    @State private var photo: String?
     @State private var pickerItem: PhotosPickerItem?
     @State private var showCamera = false
-    @State private var estimating = false
     @State private var errorText: String?
-    @State private var review: [FoodDraft] = []
-    @State private var suggested: [UUID: FoodDraft] = [:]
-    @State private var mealTime = Date()
+    @State private var readingPhoto = false
     @State private var editing: FoodDraft?
 
     var body: some View {
         NavigationStack {
             Form {
                 captureSection
-                if !review.isEmpty { reviewSection }
                 logSections
             }
             .navigationTitle("Food log")
@@ -122,8 +126,7 @@ struct FoodLogView: View {
             .sheet(item: $editing) { d in
                 FoodEditSheet(draft: d, title: d.original == nil ? "Add food" : "Edit food") { saved in
                     Task {
-                        if saved.original == nil { await store.add([saved.entry(aiSuggested: nil)], repo: repo) }
-                        else { await store.update(saved.entry(aiSuggested: nil), repo: repo) }
+                        await store.update(saved.entry(aiSuggested: nil), repo: repo)
                     }
                 } onDelete: {
                     if let o = d.original { Task { await store.remove(o.id, repo: repo) } }
@@ -133,7 +136,7 @@ struct FoodLogView: View {
             .fullScreenCover(isPresented: $showCamera) {
                 CameraCapture { data in
                     showCamera = false
-                    if let data { estimate(imageData: data) }
+                    if let data { attach(data) }
                 }
                 .ignoresSafeArea()
             }
@@ -143,7 +146,7 @@ struct FoodLogView: View {
                 Task {
                     let data = try? await item.loadTransferable(type: Data.self)
                     pickerItem = nil
-                    if let data { estimate(imageData: data) } else { errorText = "Couldn't read that photo." }
+                    if let data { attach(data) } else { errorText = "Couldn't read that photo." }
                 }
             }
         }
@@ -154,93 +157,81 @@ struct FoodLogView: View {
 
     // MARK: Capture
 
+    private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var captureSection: some View {
         Section {
             HStack(spacing: 12) {
                 #if os(iOS)
                 Button { showCamera = true } label: { Label("Snap food", systemImage: "camera.fill") }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(estimating || !UIImagePickerController.isSourceTypeAvailable(.camera))
+                    .buttonStyle(.bordered)
+                    .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
                 #endif
                 PhotosPicker(selection: $pickerItem, matching: .images) {
                     Label("Photo", systemImage: "photo.on.rectangle")
                 }
                 .buttonStyle(.bordered)
-                .disabled(estimating)
-                Spacer()
-                Button { editing = FoodDraft() } label: { Label("By hand", systemImage: "square.and.pencil") }
-                    .buttonStyle(.bordered)
             }
-            TextField("Scale weight in grams — type it first for the best estimate", text: $scaleGrams)
+            if photo != nil {
+                HStack {
+                    Label("Photo attached", systemImage: "checkmark.circle.fill")
+                    Spacer()
+                    Button("Remove") { photo = nil }.buttonStyle(.borderless)
+                }
+            }
+            TextField("What did you eat?", text: $text)
+            TextField("Scale weight in grams (optional)", text: $scaleGrams)
                 #if os(iOS)
                 .keyboardType(.decimalPad)
                 #endif
-            TextField("Note, e.g. \"2 eggs fried in butter\" (optional)", text: $note)
-            if estimating {
+            Button("Save") { saveMeal() }
+                .buttonStyle(.borderedProminent)
+                .disabled(words.isEmpty && photo == nil)
+            if readingPhoto || !store.estimating.isEmpty {
                 HStack { ProgressView(); Text("Estimating…").foregroundStyle(.secondary) }
             }
-            if let errorText { Text(errorText).foregroundStyle(.red).font(.footnote) }
+            if let message = errorText ?? store.lastProblem {
+                Text(message).foregroundStyle(.red).font(.footnote)
+            }
         } header: {
             Text("Add food")
         } footer: {
-            Text("Your Coach's AI (\(coach.provider.displayName), \(coach.model)) estimates each item; NOOP works out calories from grams × kcal per 100 g. The photo is sent once for the estimate and never saved. In testing on 40 real meals, typing the scale weight roughly halved the error (median about 15% off vs 35% from the photo alone). Check and edit the result.")
+            Text("Words, a photo, or both. Your words are saved straight away and \(coach.model) estimates the calories after. The photo is used once and never saved.")
         }
     }
 
-    private func estimate(imageData: Data) {
-        guard let b64 = FoodImage.jpegBase64(from: imageData) else { errorText = "Couldn't read that photo."; return }
+    private func attach(_ data: Data) {
+        guard let b64 = FoodImage.jpegBase64(from: data) else { errorText = "Couldn't read that photo."; return }
         errorText = nil
-        estimating = true
-        let grams = FoodDraft.num(scaleGrams)
-        let n = note
-        Task {
-            defer { estimating = false }
-            do {
-                // `b64` is the only copy of the photo; it goes out of scope when this task ends.
-                let items = try await coach.estimateFood(imageJPEGBase64: b64, scaleGrams: grams, note: n)
-                if items.isEmpty { errorText = "No food found in that photo. Try again or add it by hand."; return }
-                mealTime = Date()
-                review = items.map { FoodDraft(item: $0, at: mealTime) }
-                suggested = Dictionary(uniqueKeysWithValues: review.map { ($0.id, $0) })
-            } catch let e as AICoachError {
-                errorText = (e.errorDescription ?? "The estimate failed.") + " The Coach model must accept pictures."
-            } catch {
-                errorText = error.localizedDescription
-            }
-        }
+        photo = b64
     }
 
-    // MARK: Review
-
-    private var reviewSection: some View {
-        Section {
-            DatePicker("Eaten at", selection: $mealTime)
-            ForEach($review) { $d in
-                FoodDraftFields(draft: $d)
+    private func saveMeal() {
+        errorText = nil
+        let grams = FoodDraft.num(scaleGrams)
+        if !words.isEmpty {
+            store.save(note: words, photoBase64: photo, scaleGrams: grams, coach: coach, repo: repo)
+            text = ""; scaleGrams = ""; photo = nil
+            return
+        }
+        // Photo only: there are no words to fall back on, so keep the photo until something is saved.
+        guard let b64 = photo else { return }
+        photo = nil
+        readingPhoto = true
+        Task {
+            defer { readingPhoto = false }
+            var items: [FoodEstimateItem] = []
+            var problem = ""
+            do { items = try await coach.estimateFood(imageJPEGBase64: b64, scaleGrams: grams, note: "") }
+            catch { problem = " (" + ((error as? AICoachError)?.errorDescription ?? error.localizedDescription) + ")" }
+            if items.isEmpty {
+                photo = b64
+                errorText = "Couldn't tell what's in the photo\(problem). Type what it is and tap Save."
+                return
             }
-            .onDelete { review.remove(atOffsets: $0) }
-            let total = review.compactMap { FoodDraft.num($0.kcal) }.reduce(0, +)
-            HStack {
-                Text("Total").bold()
-                Spacer()
-                Text("\(Int(total.rounded())) kcal").bold().monospacedDigit()
-            }
-            HStack {
-                Button("Discard", role: .destructive) { review = []; suggested = [:] }
-                Spacer()
-                Button("Save to log") {
-                    let entries = review.filter(\.isValid).map { d -> FoodEntry in
-                        var c = d; c.at = mealTime
-                        return c.entry(aiSuggested: suggested[d.id])
-                    }
-                    review = []; suggested = [:]; scaleGrams = ""; note = ""
-                    Task { await store.add(entries, repo: repo) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!review.contains(where: \.isValid))
-            }
-        } header: {
-            Text("Check the estimate")
+            let now = Date()
+            scaleGrams = ""
+            await store.add(items.map { FoodDraft(item: $0, at: now).entry(aiSuggested: nil) }, repo: repo)
         }
     }
 
@@ -255,8 +246,16 @@ struct FoodLogView: View {
             let t = FoodLogMath.totals(list)
             Section {
                 ForEach(list) { e in
-                    Button { editing = FoodDraft(entry: e) } label: { FoodRow(entry: e) }
-                        .buttonStyle(.plain)
+                    // One row per entry, or swipe-to-delete would hit the wrong one.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { editing = FoodDraft(entry: e) } label: { FoodRow(entry: e) }
+                            .buttonStyle(.plain)
+                        if e.isPending && !store.estimating.contains(e.id) {
+                            Button("Estimate now") { store.estimate(e, photoBase64: nil, coach: coach, repo: repo) }
+                                .buttonStyle(.borderless)
+                                .font(.footnote)
+                        }
+                    }
                 }
                 .onDelete { idx in
                     let ids = idx.map { list[$0].id }
@@ -268,6 +267,11 @@ struct FoodLogView: View {
                     Spacer()
                     Text("\(Int(t.kcal.rounded())) kcal").monospacedDigit()
                 }
+            }
+        }
+        if !store.entries.isEmpty {
+            Section {
+                ShareLink("Share food table (CSV)", item: FoodLogStore.csv(store.entries))
             }
         }
     }
@@ -282,7 +286,7 @@ private struct FoodRow: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text("\(Int(entry.kcal.rounded())) kcal").monospacedDigit()
+            Text(entry.isPending ? "not estimated" : "\(Int(entry.kcal.rounded())) kcal").monospacedDigit()
         }
         .contentShape(Rectangle())
     }
@@ -292,7 +296,7 @@ private struct FoodRow: View {
         if let p = entry.proteinG { parts.append("P \(Int(p.rounded()))") }
         if let c = entry.carbsG { parts.append("C \(Int(c.rounded()))") }
         if let f = entry.fatG { parts.append("F \(Int(f.rounded()))") }
-        if entry.source == "ai-photo" { parts.append(entry.edited ? "AI, edited" : "AI estimate") }
+        if entry.source.hasPrefix("ai-") { parts.append(entry.edited ? "AI, edited" : "AI estimate") }
         return parts.joined(separator: " · ")
     }
 }

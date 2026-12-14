@@ -28,17 +28,23 @@ struct FoodEntry: Codable, Equatable, Identifiable, Sendable {
     var proteinG: Double?
     var carbsG: Double?
     var fatG: Double?
-    /// "ai-photo" for an AI estimate (possibly edited), "manual" for a hand-typed entry.
+    /// "ai-photo" / "ai-text" for an AI estimate (possibly edited), "manual" for hand-typed numbers,
+    /// "note" for words that are saved but not estimated yet.
     var source: String
     /// True once the user changed any number the AI suggested.
     var edited: Bool
+    /// What the user typed, word for word. Optional so 12.1.8 entries and backups still decode.
+    var note: String?
+
+    /// Saved words with no numbers yet: left out of every total.
+    var isPending: Bool { source == "note" }
 
     init(id: UUID = UUID(), at: Date, name: String, grams: Double? = nil, kcalPer100g: Double? = nil,
                 kcal: Double, proteinG: Double? = nil, carbsG: Double? = nil, fatG: Double? = nil,
-                source: String = "manual", edited: Bool = false) {
+                source: String = "manual", edited: Bool = false, note: String? = nil) {
         self.id = id; self.at = at; self.name = name; self.grams = grams; self.kcalPer100g = kcalPer100g
         self.kcal = kcal; self.proteinG = proteinG; self.carbsG = carbsG; self.fatG = fatG
-        self.source = source; self.edited = edited
+        self.source = source; self.edited = edited; self.note = note
     }
 
     /// The per-gram arithmetic: when both a weight and an energy density are known, kcal = g × kcal/100 g.
@@ -61,7 +67,7 @@ enum FoodLogMath {
 
     static func totals(_ entries: [FoodEntry]) -> DayTotals {
         var t = DayTotals()
-        for e in entries {
+        for e in entries where !e.isPending {
             t.kcal += max(0, e.kcal)
             if let p = e.proteinG { t.proteinG += max(0, p); t.hasProtein = true }
             if let c = e.carbsG { t.carbsG += max(0, c); t.hasCarbs = true }
@@ -84,6 +90,10 @@ final class FoodLogStore: ObservableObject {
     static let metricKeys = ["calories_in", "protein_g", "carbs_g", "fat_g"]
 
     private let d: UserDefaults
+
+    /// Entries whose estimate is in flight, and the last failure to show the user.
+    @Published private(set) var estimating: Set<UUID> = []
+    @Published var lastProblem: String?
 
     init(defaults: UserDefaults = .standard) {
         self.d = defaults
@@ -110,6 +120,67 @@ final class FoodLogStore: ObservableObject {
         return out
     }
 
+    /// Save the user's words at once, then fill in the numbers in the background. Lives on the store,
+    /// not the sheet, so closing the screen does not cancel it.
+    func save(note: String, photoBase64: String?, scaleGrams: Double?, coach: AICoachEngine, repo: Repository) {
+        let entry = FoodEntry(at: Date(), name: note, grams: scaleGrams, kcal: 0, source: "note", note: note)
+        entries = ([entry] + entries).sorted { $0.at > $1.at }
+        estimate(entry, photoBase64: photoBase64, coach: coach, repo: repo)
+    }
+
+    /// Estimate one saved note. Tries photo + words first, then words alone. On failure the note stays.
+    func estimate(_ entry: FoodEntry, photoBase64: String?, coach: AICoachEngine, repo: Repository) {
+        guard entry.isPending, !estimating.contains(entry.id) else { return }
+        estimating.insert(entry.id)
+        lastProblem = nil
+        let words = entry.note ?? entry.name
+        Task {
+            defer { estimating.remove(entry.id) }
+            var items: [FoodEstimateItem] = []
+            var problem: String?
+            var usedPhoto = false
+            let attempts: [String?] = photoBase64 == nil ? [nil] : [photoBase64, nil]
+            for photo in attempts where items.isEmpty {
+                do {
+                    items = try await coach.estimateFood(imageJPEGBase64: photo, scaleGrams: entry.grams, note: words)
+                    usedPhoto = photo != nil
+                } catch {
+                    problem = (error as? AICoachError)?.errorDescription ?? error.localizedDescription
+                }
+            }
+            // The user may have edited or deleted it while we waited.
+            guard entries.contains(where: { $0 == entry }) else { return }
+            guard !items.isEmpty else {
+                lastProblem = "Saved your words. No estimate yet\(problem.map { ": \($0)" } ?? "")."
+                return
+            }
+            let source = usedPhoto ? "ai-photo" : "ai-text"
+            let new = items.map {
+                FoodEntry(at: entry.at, name: $0.name, grams: $0.grams, kcalPer100g: $0.kcalPer100g,
+                          kcal: $0.resolvedKcal, proteinG: $0.proteinG, carbsG: $0.carbsG, fatG: $0.fatG,
+                          source: source, note: words)
+            }
+            entries.removeAll { $0.id == entry.id }
+            await add(new, repo: repo)
+        }
+    }
+
+    /// Everything logged, as a table (one row per item).
+    static func csv(_ entries: [FoodEntry]) -> String {
+        func cell(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        func num(_ v: Double?) -> String { v.map { String(format: "%g", $0) } ?? "" }
+        var rows = ["date,time,typed,item,grams,kcal,protein_g,carbs_g,fat_g,source"]
+        let time = DateFormatter()
+        time.locale = Locale(identifier: "en_US_POSIX")
+        time.dateFormat = "HH:mm"
+        for e in entries.sorted(by: { $0.at < $1.at }) {
+            rows.append([Repository.dayString(e.at), time.string(from: e.at), cell(e.note ?? ""), cell(e.name),
+                         num(e.grams), e.isPending ? "" : num(e.kcal), num(e.proteinG), num(e.carbsG),
+                         num(e.fatG), e.source].joined(separator: ","))
+        }
+        return rows.joined(separator: "\n") + "\n"
+    }
+
     func add(_ new: [FoodEntry], repo: Repository) async {
         let touched = Set(new.map { Repository.dayString($0.at) })
         entries = (new + entries).sorted { $0.at > $1.at }
@@ -119,14 +190,18 @@ final class FoodLogStore: ObservableObject {
     func update(_ entry: FoodEntry, repo: Repository) async {
         guard let i = entries.firstIndex(where: { $0.id == entry.id }) else { return }
         let touched: Set<String> = [Repository.dayString(entries[i].at), Repository.dayString(entry.at)]
+        let wordsOnly = entries[i].isPending && entry.isPending
         entries[i] = entry
         entries.sort { $0.at > $1.at }
+        // Unestimated words must never overwrite that day's imported nutrition values.
+        if wordsOnly { return }
         await sync(days: touched, repo: repo)
     }
 
     func remove(_ id: UUID, repo: Repository) async {
         guard let hit = entries.first(where: { $0.id == id }) else { return }
         entries.removeAll { $0.id == id }
+        if hit.isPending { return }
         await sync(days: [Repository.dayString(hit.at)], repo: repo)
     }
 
@@ -136,7 +211,7 @@ final class FoodLogStore: ObservableObject {
         guard !days.isEmpty, let store = await repo.storeHandle() else { return }
         var points: [MetricPoint] = []
         for day in days {
-            let list = entriesOn(day: day)
+            let list = entriesOn(day: day).filter { !$0.isPending }
             if list.isEmpty {
                 for k in Self.metricKeys {
                     _ = try? await store.deleteMetricSeriesPoint(deviceId: Self.sourceId, day: day, key: k)
