@@ -143,6 +143,15 @@ enum CoachBriefScheduler {
         // `kind` property (see CoachBriefWidget.swift in StrandiOSWidgets).
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }
+
+    /// 12.2.4: publish the newest Coach question + reply for the large Coach widget's chat preview.
+    static func publishLastExchange(question: String?, reply: String) {
+        guard let defaults = UserDefaults(suiteName: WidgetSnapshot.suiteName) else { return }
+        defaults.set(question, forKey: "coachBrief.lastQuestion")
+        defaults.set(reply, forKey: "coachBrief.lastReply")
+        defaults.set(Date(), forKey: "coachBrief.lastReplyDate")
+        WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+    }
     #endif
 
     /// The WidgetKit kind string for the coach-brief widget. Must match the `kind` property on

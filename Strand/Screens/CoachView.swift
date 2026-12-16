@@ -69,6 +69,13 @@ struct CoachView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if coach.isConfigured { composerDock }
             }
+            // 12.2.4: the large Coach widget opens Coach with an action (chat box, food, supplements, mic,
+            // calendar). Run it once, then clear it so the next tap fires again.
+            .onChange(of: coach.widgetAction, initial: true) { _, action in
+                guard let action else { return }
+                coach.widgetAction = nil
+                runWidgetAction(action)
+            }
         #else
         scaffoldBody
         #endif
@@ -980,6 +987,24 @@ struct CoachView: View {
     private static func joinDraft(_ base: String, _ spoken: String) -> String {
         let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
         return b.isEmpty ? spoken : "\(b) \(spoken)"
+    }
+
+    private func runWidgetAction(_ action: String) {
+        guard coach.isConfigured else { return }
+        // Let the tab switch settle before presenting a sheet or raising the keyboard.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            switch action {
+            case "food":        showFoodLog = true
+            case "supplements": showSupplements = true
+            case "schedule":
+                withAnimation(.easeInOut(duration: 0.2)) { coach.scheduleMode = true }
+            case "voice":
+                if !voiceInput.isRecording { toggleVoice() }
+            default:
+                if coach.scheduleMode { withAnimation(.easeInOut(duration: 0.2)) { coach.scheduleMode = false } }
+                composerFocused = true
+            }
+        }
     }
 
     private func toggleVoice() {

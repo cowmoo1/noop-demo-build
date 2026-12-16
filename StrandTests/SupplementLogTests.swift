@@ -248,4 +248,44 @@ final class SupplementLogTests: XCTestCase {
         XCTAssertEqual(store.supplements[0].name, "Cordyceps")
         XCTAssertEqual(store.supplements[0].dose, "500 mg")
     }
+
+    // MARK: - 12.2.4
+
+    func testTakeAllCompletesTheDayAndKeepsExtras() {
+        let store = makeStore()
+        let a = Supplement(name: "Vitamin D", timesPerDay: 2)
+        let b = Supplement(name: "Creatine", timesPerDay: 1)
+        store.upsert(a); store.upsert(b)
+        let day = Repository.dayString(Date())
+        store.toggle(a)
+        XCTAssertEqual(store.dayTotals(day).taken, 1)
+        XCTAssertEqual(store.dayTotals(day).planned, 3)
+        store.completeDay(day)
+        XCTAssertEqual(store.dayTotals(day).taken, 3)
+    }
+
+    func testStreakCountsBackAndIgnoresAnUnfinishedToday() {
+        let store = makeStore()
+        let a = Supplement(name: "Magnesium", timesPerDay: 1)
+        store.upsert(a)
+        let now = Date()
+        let day = { (n: Int) in Repository.dayString(now.addingTimeInterval(-Double(n) * 86_400)) }
+        XCTAssertEqual(store.streak(now: now), 0)
+        store.completeDay(day(1)); store.completeDay(day(2))
+        XCTAssertEqual(store.streak(now: now), 2, "today not done yet does not break it")
+        store.completeDay(day(0))
+        XCTAssertEqual(store.streak(now: now), 3)
+        store.setDosesTaken(0, for: a, day: day(1))
+        XCTAssertEqual(store.streak(now: now), 1)
+    }
+
+    func testTimingIsOptionalForOlderLogs() throws {
+        let old = #"{"supplements":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"Zinc","dose":"","timesPerDay":1,"createdAt":0}],"taken":{}}"#
+        let state = try JSONDecoder.foodLog.decode(SupplementState.self, from: Data(old.utf8))
+        XCTAssertNil(state.supplements[0].timing)
+        var withTiming = state
+        withTiming.supplements[0].timing = "bedtime"
+        let round = try JSONDecoder.foodLog.decode(SupplementState.self, from: JSONEncoder.foodLog.encode(withTiming))
+        XCTAssertEqual(round.supplements[0].timing, "bedtime")
+    }
 }

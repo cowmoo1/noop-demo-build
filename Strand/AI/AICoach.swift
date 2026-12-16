@@ -174,6 +174,9 @@ final class AICoachEngine: ObservableObject {
     /// and the context sent with each question carries the workout plan, a longer workout history and
     /// the `PLAN:` line instruction (`WorkoutPlanStore.scheduleInstruction`).
     @Published var scheduleMode = false
+    /// 12.2.4: one-shot request from the large Coach widget (`noop://coach?action=…`): "chat", "food",
+    /// "supplements", "voice" or "schedule". CoachView performs it once the Coach tab is showing and clears it.
+    @Published var widgetAction: String?
     /// 12.2.3: extra schedule-mode context supplied by the iOS calendar view (busy times the wearer chose
     /// to share). Empty unless they opted in.
     var scheduleExtraContext = ""
@@ -755,6 +758,17 @@ final class AICoachEngine: ObservableObject {
     /// is Gemini. Consumed (cleared) on the next send. nil when no image is attached.
     @Published var pendingChartImage: String?
 
+    /// 12.2.4: mirror the newest question + reply into the App Group so the large Coach widget can show
+    /// the conversation. Stored text only; the widget never calls the network.
+    private func publishLastExchangeToWidget() {
+        #if os(iOS)
+        guard let reply = messages.last(where: { $0.role == .assistant }),
+              !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let question = messages.last(where: { $0.role == .user })?.text
+        CoachBriefScheduler.publishLastExchange(question: question, reply: reply.text)
+        #endif
+    }
+
     /// Send a question: append it, build the metrics context, call the chosen provider with the
     /// system prompt + context + running history, parse the reply, append it. Never throws/crashes;
     /// failures land in `errorText`.
@@ -786,7 +800,7 @@ final class AICoachEngine: ObservableObject {
         sending = true
         // K2: persist once the turn is fully settled (success, mid-stream error, or empty-stream
         // removal) — not per streamed chunk, so a long reply doesn't hammer the store.
-        defer { sending = false; persistMessages() }
+        defer { sending = false; persistMessages(); publishLastExchangeToWidget() }
 
         // Build the data context once and prepend it to the FIRST user turn we send. We send the
         // full running history so follow-ups stay coherent; the context only needs to ride the
@@ -869,7 +883,7 @@ final class AICoachEngine: ObservableObject {
         guard let key = resolvedKey else { return }
         errorText = nil
         sending = true
-        defer { sending = false; persistMessages() }
+        defer { sending = false; persistMessages(); publishLastExchangeToWidget() }
 
         let context = await buildFullContext()
         let wire: [(role: ChatMessage.Role, content: String)] =

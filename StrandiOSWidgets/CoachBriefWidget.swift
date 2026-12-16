@@ -15,6 +15,10 @@ struct CoachBriefEntry: TimelineEntry {
     let date: Date
     let briefText: String?
     let briefDate: Date?
+    /// 12.2.4: the newest Coach exchange, for the large widget's chat preview.
+    var lastQuestion: String? = nil
+    var lastReply: String? = nil
+    var lastReplyDate: Date? = nil
 }
 
 struct CoachBriefProvider: TimelineProvider {
@@ -48,7 +52,12 @@ struct CoachBriefProvider: TimelineProvider {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.suiteName)
         let text = defaults?.string(forKey: CoachBriefProvider.briefKey)
         let date = defaults?.object(forKey: CoachBriefProvider.briefDateKey) as? Date
-        return CoachBriefEntry(date: Date(), briefText: text, briefDate: date)
+        return CoachBriefEntry(
+            date: Date(), briefText: text, briefDate: date,
+            lastQuestion: defaults?.string(forKey: "coachBrief.lastQuestion"),
+            lastReply: defaults?.string(forKey: "coachBrief.lastReply"),
+            lastReplyDate: defaults?.object(forKey: "coachBrief.lastReplyDate") as? Date
+        )
     }
 }
 
@@ -62,6 +71,8 @@ struct CoachBriefWidgetView: View {
             rectangular
         case .accessoryInline:
             inline
+        case .systemLarge:
+            large
         default:
             small
         }
@@ -139,6 +150,118 @@ struct CoachBriefWidgetView: View {
         .padding(12)
     }
 
+    // MARK: - Home Screen: systemLarge (12.2.4)
+
+    /// The full-square Coach: the latest reply (or today's brief), then the same chat box and buttons as
+    /// the Coach composer. Widgets cannot take typing, so each control opens Coach and does that thing:
+    /// the chat box raises the keyboard, the buttons open food, supplements, voice or the calendar.
+    private var large: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(StrandPalette.accent)
+                Text("Coach")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(StrandPalette.textSecondary)
+                Spacer()
+                if let date = entry.lastReplyDate ?? entry.briefDate {
+                    Text(date, format: .dateTime.hour().minute())
+                        .font(.caption2)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
+            }
+
+            Link(destination: Self.coachURL("chat")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let reply = entry.lastReply {
+                        if let q = entry.lastQuestion, !q.isEmpty {
+                            Text(q)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(StrandPalette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Text(Self.cleanReply(reply))
+                            .font(.system(size: 13))
+                            .foregroundStyle(StrandPalette.textPrimary)
+                            .lineLimit(9)
+                            .minimumScaleFactor(0.85)
+                    } else if let brief = entry.briefText {
+                        Text(brief)
+                            .font(.system(size: 13))
+                            .foregroundStyle(StrandPalette.textPrimary)
+                            .lineLimit(9)
+                            .minimumScaleFactor(0.85)
+                    } else {
+                        Text("Ask Coach anything about your charge, effort, rest and workouts.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
+            // Chat box + send, styled like the in-app composer.
+            Link(destination: Self.coachURL("chat")) {
+                HStack(spacing: 8) {
+                    Text("Ask Coach about your data…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(StrandPalette.surfaceInset,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(StrandPalette.hairline, lineWidth: 1))
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(StrandPalette.goldDeepText)
+                        .frame(width: 44, height: 36)
+                        .background(StrandPalette.accent,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+            .accessibilityLabel("Ask Coach")
+
+            HStack(spacing: 8) {
+                widgetButton("fork.knife", action: "food", label: "Log food")
+                widgetButton("pills", action: "supplements", label: "Supplements")
+                widgetButton("mic", action: "voice", label: "Speak to Coach")
+                widgetButton("calendar", action: "schedule", label: "Schedule")
+            }
+        }
+        .padding(14)
+    }
+
+    private func widgetButton(_ symbol: String, action: String, label: String) -> some View {
+        Link(destination: Self.coachURL(action)) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(StrandPalette.textPrimary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(StrandPalette.surfaceInset,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .accessibilityLabel(label)
+    }
+
+    static func coachURL(_ action: String) -> URL {
+        URL(string: "noop://coach?action=\(action)")!
+    }
+
+    /// Drops the app-only `PLAN:` lines (read back into the calendar) and markdown markers from a reply.
+    static func cleanReply(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("PLAN:") }
+            .map { $0.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "#", with: "") }
+            .joined(separator: "\n")
+    }
+
     // MARK: - Text helpers
 
     /// The full brief text for the widget body, or a placeholder when there's no brief.
@@ -173,9 +296,10 @@ struct CoachBriefWidget: Widget {
             }
         }
         .configurationDisplayName("Coach Brief")
-        .description("Today's coaching brief at a glance. Tap to open Coach.")
+        .description("Today's brief and your latest Coach reply, with the chat box and buttons. Tap to open Coach.")
         .supportedFamilies([
             .systemSmall,
+            .systemLarge,
             .accessoryRectangular,
             .accessoryInline,
         ])

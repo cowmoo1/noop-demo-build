@@ -21,9 +21,13 @@ struct Supplement: Codable, Equatable, Identifiable, Sendable {
     /// Planned doses per day. The taken count is compared against this.
     var timesPerDay: Int
     var createdAt: Date
+    /// 12.2.4: when in the day it is taken ("morning", "midday", "evening", "bedtime"); nil = any time.
+    /// Optional so logs and backups written before 12.2.4 decode unchanged.
+    var timing: String?
 
-    init(id: UUID = UUID(), name: String, dose: String = "", timesPerDay: Int = 1, createdAt: Date = Date()) {
-        self.id = id; self.name = name; self.dose = dose
+    init(id: UUID = UUID(), name: String, dose: String = "", timesPerDay: Int = 1, createdAt: Date = Date(),
+         timing: String? = nil) {
+        self.id = id; self.name = name; self.dose = dose; self.timing = timing
         self.timesPerDay = max(1, min(6, timesPerDay))
         // Truncate to whole seconds: the log is encoded with .secondsSince1970, and a
         // sub-second createdAt can come back a fraction off, which would break state equality
@@ -284,6 +288,33 @@ final class SupplementStore: ObservableObject {
             out.append(Repository.dayString(now.addingTimeInterval(-Double(offset) * 86_400)))
         }
         return out
+    }
+
+    /// 12.2.4: planned and taken doses for one day across the whole list (taken clamped to each plan).
+    func dayTotals(_ day: String) -> (taken: Int, planned: Int) {
+        let planned = supplements.reduce(0) { $0 + $1.timesPerDay }
+        let taken = supplements.reduce(0) { $0 + min($1.timesPerDay, dosesTaken($1, day: day)) }
+        return (taken, planned)
+    }
+
+    /// 12.2.4: mark every supplement's full plan taken for `day`, keeping any extra already recorded.
+    func completeDay(_ day: String) {
+        for s in supplements { setDosesTaken(max(dosesTaken(s, day: day), s.timesPerDay), for: s, day: day) }
+    }
+
+    /// 12.2.4: consecutive fully-taken days, counting back from today. An unfinished today does not
+    /// break the streak (the day is not over), it just is not counted yet.
+    func streak(now: Date = Date()) -> Int {
+        guard !supplements.isEmpty else { return 0 }
+        var count = 0
+        for offset in 0..<366 {
+            let day = Repository.dayString(now.addingTimeInterval(-Double(offset) * 86_400))
+            let t = dayTotals(day)
+            if t.planned > 0, t.taken >= t.planned { count += 1 }
+            else if offset == 0 { continue }
+            else { break }
+        }
+        return count
     }
 
     /// Whole log as a table: one row per supplement per day with counts.

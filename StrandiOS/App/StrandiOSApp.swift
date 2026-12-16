@@ -322,6 +322,14 @@ struct StrandiOSApp: App {
                 .onOpenURL { url in
                     if url.host == "import-health" {
                         model.handleHealthImportURL(url)
+                    } else if url.host == "coach" {
+                        // 12.2.4: the large Coach widget's chat box and buttons. Open Coach, then let
+                        // CoachView run the requested action (focus the chat, food, supplements, voice,
+                        // schedule).
+                        let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?.first(where: { $0.name == "action" })?.value
+                        model.coach.widgetAction = action ?? "chat"
+                        router.openCoach()
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {
