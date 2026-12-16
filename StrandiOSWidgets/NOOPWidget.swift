@@ -6,6 +6,8 @@ import StrandDesign
 struct NOOPEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot
+    /// Settings › Widget choice for the large family (12.2.4).
+    var layout: WidgetLayoutConfig = .standard
 }
 
 struct NOOPProvider: TimelineProvider {
@@ -15,7 +17,8 @@ struct NOOPProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (NOOPEntry) -> Void) {
         let fallback: WidgetSnapshot = context.isPreview ? .placeholder : .unavailable
-        completion(NOOPEntry(date: Date(), snapshot: WidgetSnapshot.load() ?? fallback))
+        completion(NOOPEntry(date: Date(), snapshot: WidgetSnapshot.load() ?? fallback,
+                             layout: context.isPreview ? .standard : WidgetLayoutConfig.load()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NOOPEntry>) -> Void) {
@@ -24,7 +27,8 @@ struct NOOPProvider: TimelineProvider {
         let snap = WidgetSnapshot.load() ?? .unavailable
         // Refresh roughly every 15 minutes; the app also forces a reload when it publishes fresh data.
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
-        completion(Timeline(entries: [NOOPEntry(date: Date(), snapshot: snap)], policy: .after(next)))
+        completion(Timeline(entries: [NOOPEntry(date: Date(), snapshot: snap, layout: WidgetLayoutConfig.load())],
+                            policy: .after(next)))
     }
 }
 
@@ -202,29 +206,218 @@ struct NOOPWidgetView: View {
 
     // MARK: - Home Screen: systemLarge
 
-    /// Rings on top, then the richer stat grid (HRV, RHR, live HR, battery) — "show me more".
+    /// The large widget follows the template chosen in Settings › Widget (12.2.4). Tiles stretch to the
+    /// full height so the square is filled instead of leaving a gap under the stats.
     private var large: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let config = entry.layout
+        let slots = config.metrics(for: config.template)
+        return VStack(alignment: .leading, spacing: 8) {
             headerRow
-            scoreRings(diameter: 88, lineWidth: 8, labelFont: .caption)
-            Divider()
-            HStack(alignment: .top, spacing: 0) {
-                statCell("HRV", value: snap.hrv.map { "\($0)" }, unit: "ms",
-                         name: "Heart rate variability",
-                         spoken: snap.hrv.map { "\($0) milliseconds" })
-                statCell("Rest HR", value: snap.restingHr.map { "\($0)" }, unit: "bpm",
-                         name: "Resting heart rate",
-                         spoken: snap.restingHr.map { "\($0) beats per minute" })
-                statCell("HR", value: snap.bpm.map { "\($0)" }, unit: "bpm",
-                         name: "Heart rate",
-                         spoken: snap.bpm.map { "\($0) beats per minute" })
-                statCell("Battery", value: snap.batteryPct.map { "\($0)%" },
-                         name: "Strap battery",
-                         spoken: snap.batteryPct.map { "\($0) percent" })
+            switch config.template {
+            case .rings:
+                scoreRings(diameter: 74, lineWidth: 7, labelFont: .caption)
+                tileRow(Array(slots[0..<4]), compact: true)
+                tileRow(Array(slots[4..<8]), compact: true)
+            case .grid:
+                tileRow(Array(slots[0..<3]), compact: false)
+                tileRow(Array(slots[3..<6]), compact: false)
+                tileRow(Array(slots[6..<9]), compact: false)
+            case .focus:
+                heroTile(slots[0])
+                tileRow(Array(slots[1..<4]), compact: false)
+                tileRow(Array(slots[4..<7]), compact: false)
+            case .trend:
+                tileRow(Array(slots[0..<4]), compact: true)
+                chartTile(config.chart)
+                tileRow(Array(slots[4..<8]), compact: true)
+            }
+        }
+        .padding(14)
+    }
+
+    private func tint(for metric: WidgetMetric) -> Color {
+        switch metric {
+        case .charge: return chargeColor
+        case .effort: return effortColor
+        case .rest: return restColor
+        case .heartRate, .restingHr, .hrRange: return StrandPalette.metricRose
+        case .stress, .stressAvg: return StrandPalette.metricAmber
+        case .battery:
+            guard let pct = snap.batteryPct else { return StrandPalette.textTertiary }
+            return pct <= 20 ? StrandPalette.statusCritical : StrandPalette.statusPositive
+        default: return StrandPalette.accent
+        }
+    }
+
+    private func tileRow(_ metrics: [WidgetMetric], compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach(Array(metrics.enumerated()), id: \.offset) { _, metric in
+                metricTile(metric, compact: compact)
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    /// One tile: icon and caption on top, the value at the bottom, and a thin fill bar when the metric
+    /// has a fixed scale. Stretches to whatever height the row gets.
+    @ViewBuilder
+    private func metricTile(_ metric: WidgetMetric, compact: Bool) -> some View {
+        if metric == .none {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let r = metric.reading(snap, now: entry.date)
+            let color = tint(for: metric)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 3) {
+                    Image(systemName: metric.icon)
+                        .font(.system(size: compact ? 9 : 10, weight: .semibold))
+                        .foregroundStyle(r.value == nil ? StrandPalette.textTertiary : color)
+                    Text(compact ? metric.shortTitle : metric.title)
+                        .font(.system(size: compact ? 9 : 10, weight: .medium))
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(r.value ?? "–")
+                        .font(.system(size: compact ? 17 : 22, weight: .semibold, design: .rounded))
+                        .foregroundStyle(r.value == nil ? StrandPalette.textTertiary : StrandPalette.textPrimary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    if let unit = r.unit, r.value != nil, !compact || unit.count <= 3 {
+                        Text(unit)
+                            .font(.system(size: 9))
+                            .foregroundStyle(StrandPalette.textTertiary)
+                            .lineLimit(1)
+                    }
+                }
+                if let f = r.fraction {
+                    fillBar(f, color: color)
+                }
+            }
+            .padding(compact ? 7 : 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(StrandPalette.textPrimary.opacity(0.06)))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(metric.title))
+            .accessibilityValue(Text(r.value.map { v in r.unit.map { "\(v) \($0)" } ?? v } ?? "No data"))
+        }
+    }
+
+    private func fillBar(_ fraction: Double, color: Color) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(StrandPalette.textPrimary.opacity(0.10))
+                Capsule().fill(color)
+                    .frame(width: max(3, geo.size.width * CGFloat(min(max(fraction, 0), 1))))
+            }
+        }
+        .frame(height: 3)
+    }
+
+    /// Focus layout's hero: a big ring for a scored metric, a big number for anything else, with the
+    /// metric's name and a short context line beside it.
+    @ViewBuilder
+    private func heroTile(_ metric: WidgetMetric) -> some View {
+        let r = metric.reading(snap, now: entry.date)
+        let color = tint(for: metric)
+        HStack(spacing: 14) {
+            if r.fraction != nil || metric == .none {
+                WidgetScoreRing(text: r.value, fraction: r.fraction, label: "",
+                                color: color, diameter: 104, lineWidth: 10,
+                                labelFont: .caption2, accessibilityOutOf: 100)
+                    .frame(width: 104)
+            } else {
+                Text(r.value ?? "–")
+                    .font(.system(size: 52, weight: .bold, design: .rounded))
+                    .foregroundStyle(r.value == nil ? StrandPalette.textTertiary : StrandPalette.textPrimary)
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                    .frame(width: 120)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Label(metric.title, systemImage: metric.icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(color)
+                if let unit = r.unit, r.value != nil {
+                    Text(unit).font(.caption).foregroundStyle(StrandPalette.textSecondary)
+                }
+                Text(heroContext)
+                    .font(.caption2)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    /// A short line under the hero: the live vitals that are not already in a tile.
+    private var heroContext: String {
+        var parts: [String] = []
+        if let b = snap.bpm { parts.append("\(b) bpm now") }
+        if let p = snap.batteryPct { parts.append("strap \(p)%") }
+        return parts.isEmpty ? "Open NOOP to refresh" : parts.joined(separator: " · ")
+    }
+
+    /// Trend layout's chart: the last 3 hours of heart rate or today's stress, filling the middle.
+    private func chartTile(_ source: WidgetChartSource) -> some View {
+        let hr = snap.hrSeries ?? []
+        let stress = snap.stressCurve(now: entry.date)
+        let empty = source == .heartRate ? hr.isEmpty : !stress.contains(where: { $0.level != nil })
+        let color = source == .heartRate ? StrandPalette.metricRose : StrandPalette.metricAmber
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(source.title)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(StrandPalette.textTertiary)
+                Spacer()
+                if source == .heartRate, let st = HrTrace.stats(hr) {
+                    Text("\(st.min)–\(st.max) bpm")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textSecondary)
+                } else if source == .stress, let st = StressTrace.stats(stress) {
+                    Text("avg \(StressTrace.formatLevel(st.mean))")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+            }
+            if empty {
+                Text("No data yet")
+                    .font(.caption)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if source == .heartRate {
+                ZStack {
+                    HrTraceShape(series: hr, filled: true)
+                        .fill(LinearGradient(colors: [color.opacity(0.30), color.opacity(0.02)],
+                                             startPoint: .top, endPoint: .bottom))
+                    HrTraceShape(series: hr, filled: false)
+                        .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZStack {
+                    StressCurveShape(series: stress, filled: true)
+                        .fill(LinearGradient(colors: [color.opacity(0.30), color.opacity(0.02)],
+                                             startPoint: .top, endPoint: .bottom))
+                    StressCurveShape(series: stress, filled: false)
+                        .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minHeight: 110)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(StrandPalette.textPrimary.opacity(0.06)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(source.title))
     }
 
     // MARK: - Shared pieces
@@ -431,7 +624,7 @@ struct NOOPWidget: Widget {
             }
         }
         .configurationDisplayName("NOOP")
-        .description("Charge, Effort and Rest as score rings, plus live HR and strap battery at a glance.")
+        .description("Charge, Effort and Rest at a glance. Pick the large widget's layout and data in NOOP › Settings › Widget.")
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge,
             .accessoryCircular, .accessoryInline, .accessoryRectangular

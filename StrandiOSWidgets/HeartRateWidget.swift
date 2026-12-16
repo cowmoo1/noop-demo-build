@@ -41,7 +41,7 @@ struct HeartRateProvider: TimelineProvider {
 ///
 /// Takes its size from the geometry rather than a guess, which is the whole advantage over the Android
 /// twin — there is no bitmap, so nothing has to predict the box or survive being stretched into it.
-private struct HrTraceShape: Shape {
+struct HrTraceShape: Shape {
     let series: [HrPoint]
     /// When true, close the path down to the baseline for the gradient fill.
     let filled: Bool

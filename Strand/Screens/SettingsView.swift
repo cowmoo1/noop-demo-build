@@ -267,6 +267,7 @@ struct SettingsView: View {
                 strapCard.staggeredAppear(index: 3)
                 #if os(iOS)
                 liveNotificationsCard.staggeredAppear(index: 3)
+                widgetCard.staggeredAppear(index: 3)
                 #endif
                 streakCard.staggeredAppear(index: 4)
                 featuresCard.staggeredAppear(index: 5)
@@ -1579,6 +1580,33 @@ struct SettingsView: View {
                 liveNotificationSwitch("Strap sync", isOn: $syncLiveActivityEnabled,
                                        detail: "Progress while NOOP pulls history from the strap.")
             }
+        }
+    }
+
+    /// Settings › Widget (12.2.4): the door to the large widget's layout and data picker.
+    private var widgetCard: some View {
+        SettingsSection(
+            icon: "square.grid.2x2",
+            title: "Widget",
+            blurb: "Pick a layout for the large NOOP widget and choose what data shows in each spot."
+        ) {
+            NavigationLink(destination: WidgetSettingsView()) {
+                HStack {
+                    Text("Customize widget")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Spacer()
+                    Text(WidgetLayoutConfig.load().template.title)
+                        .font(StrandFont.caption)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidPressStyle())
+            .accessibilityLabel("Customize widget")
         }
     }
 
