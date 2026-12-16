@@ -73,6 +73,9 @@ public enum BackupSettings {
         // 12.2.0 (fork): the supplements log (list + per-day taken counts), a JSON object string.
         // Apple-only like food.log; Android drops the unknown key on restore.
         "supplement.log": .string,
+        // 12.2.3 (fork): the Coach's workout plan (schedule mode), a JSON object string.
+        // Apple-only like food.log; Android drops the unknown key on restore.
+        "workout.plan": .string,
     ]
 
     /// Canonical JSON key → this platform's UserDefaults key. Identity everywhere except
@@ -94,6 +97,7 @@ public enum BackupSettings {
         "today.hostedCards": "today.hostedCards",
         "food.log": "food.log",
         "supplement.log": "supplement.log",
+        "workout.plan": "workout.plan",
     ]
 
     // MARK: - Snapshot / apply (UserDefaults boundary)

@@ -83,7 +83,12 @@ struct CoachView: View {
                        topBackground: liquidScaffoldSky()) {
             if coach.isConfigured {
                 connectedHeader
-                transcript
+                // 12.2.3: schedule mode swaps the transcript for the training calendar.
+                if coach.scheduleMode {
+                    CoachScheduleView(onPrompt: { send($0) })
+                } else {
+                    transcript
+                }
                 if let error = coach.errorText, !error.isEmpty {
                     errorBanner(error)
                 }
@@ -91,7 +96,9 @@ struct CoachView: View {
                 // K7: show follow-up chips after each assistant reply (when the transcript is
                 // non-empty and the last message is from the assistant and not mid-send);
                 // otherwise show the initial contextual chips.
-                if showFollowUpChips {
+                if coach.scheduleMode {
+                    // The calendar carries its own planning prompts.
+                } else if showFollowUpChips {
                     followUpChips
                 } else {
                     suggestionChips
@@ -803,7 +810,7 @@ struct CoachView: View {
     /// distinct docked surface above the canvas rather than two floating controls.
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
+            TextField(coach.scheduleMode ? "Plan with Coach…" : "Ask Coach about your data…", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(StrandFont.body)
                 .foregroundStyle(StrandPalette.textPrimary)
@@ -859,6 +866,22 @@ struct CoachView: View {
             #if os(iOS)
             micButton
             #endif
+
+            // 12.2.3: schedule mode — swaps the transcript for the training calendar, where the wearer and
+            // the Coach plan workouts together. Highlighted while on.
+            Button {
+                composerFocused = false
+                withAnimation(.easeInOut(duration: 0.2)) { coach.scheduleMode.toggle() }
+            } label: {
+                Image(systemName: coach.scheduleMode ? "calendar.circle.fill" : "calendar")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(coach.scheduleMode ? StrandPalette.goldDeepText : StrandPalette.textPrimary)
+                    .background(coach.scheduleMode ? StrandPalette.accent : StrandPalette.surfaceInset,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(coach.scheduleMode ? "Close schedule" : "Schedule")
 
             // Docked icon-only send affordance: a crisp accent-filled square sized to the
             // composer row (not the full 48pt control height), so it routes through the same
@@ -1030,6 +1053,10 @@ struct CoachView: View {
         guard !trimmed.isEmpty, !coach.sending else { return }
         draft = ""
         composerFocused = false
+        #if os(iOS)
+        coach.scheduleExtraContext = coach.scheduleMode
+            ? NoopCalendarSync.shared.busyContext(today: Repository.dayString(Date())) : ""
+        #endif
         Task { await coach.send(trimmed) }
     }
 

@@ -170,6 +170,14 @@ final class AICoachEngine: ObservableObject {
     @Published var sending = false
     @Published var errorText: String?
 
+    /// 12.2.3: schedule mode — the Coach screen shows the training calendar instead of the transcript,
+    /// and the context sent with each question carries the workout plan, a longer workout history and
+    /// the `PLAN:` line instruction (`WorkoutPlanStore.scheduleInstruction`).
+    @Published var scheduleMode = false
+    /// 12.2.3: extra schedule-mode context supplied by the iOS calendar view (busy times the wearer chose
+    /// to share). Empty unless they opted in.
+    var scheduleExtraContext = ""
+
     /// Whether the last failure was the provider turning the stored key away, as opposed to a rate
     /// limit, a server fault or the network.
     ///
@@ -955,7 +963,9 @@ final class AICoachEngine: ObservableObject {
     /// when the second consent is on). Used when the user has granted data access.
     func buildFullContext() async -> String {
         var ctx = buildContext()
-        ctx += "\n\n" + (await recentWorkoutsBlock())
+        // 12.2.3: schedule mode plans from eight weeks of sessions rather than the last six.
+        let workouts = scheduleMode ? await recentWorkoutsBlock(limit: 40, days: 56) : await recentWorkoutsBlock()
+        ctx += "\n\n" + workouts
         // Derived stress: a single Baevsky Stress Index summary line over today's R-R, computed the same
         // way StressView does. Gated here under `dataConsent` (the caller only reaches buildFullContext()
         // with consent on), so it rides the SAME consent + text-only channel as the HRV/RHR summary, a
@@ -968,6 +978,12 @@ final class AICoachEngine: ObservableObject {
         if includeOnDeviceSignals {
             let block = await onDeviceSignalsBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
+        }
+        if scheduleMode {
+            let today = Repository.dayString(Date())
+            ctx += "\n\n" + WorkoutPlanStore.planBlock(WorkoutPlanStore.shared.state, today: today)
+            if !scheduleExtraContext.isEmpty { ctx += "\n\n" + scheduleExtraContext }
+            ctx += "\n\n" + WorkoutPlanStore.scheduleInstruction(today: today)
         }
         return ctx
     }
@@ -1278,9 +1294,9 @@ final class AICoachEngine: ObservableObject {
     /// Append recent workouts to an existing context string. Async (workouts are read from the store),
     /// so callers that want workouts in the context can await this and feed the result to `send`'s
     /// flow via the chat, kept separate so `buildContext()` stays synchronous per the spec.
-    func recentWorkoutsBlock(limit: Int = 6) async -> String {
-        let rows = await repo.workoutRows(days: 30) // newest first
-        guard !rows.isEmpty else { return "Recent workouts: none recorded in the last 30 days." }
+    func recentWorkoutsBlock(limit: Int = 6, days: Int = 30) async -> String {
+        let rows = await repo.workoutRows(days: days) // newest first
+        guard !rows.isEmpty else { return "Recent workouts: none recorded in the last \(days) days." }
         let bodySystem = UnitSystem(
             rawValue: UserDefaults.standard.string(forKey: UnitPrefs.systemKey) ?? "") ?? .metric
         let distanceSystem = UnitPrefs.resolveDistance(
