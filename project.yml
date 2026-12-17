@@ -17,11 +17,11 @@ configFiles:
   Release: Config/BundleId.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "12.2.5"
+    MARKETING_VERSION: "12.2.6"
     # iOS build number (CFBundleVersion). GLOBAL so the iOS app AND its widget extension inherit the
     # SAME value — they must match or iOS warns "extension version must match parent app" (#416).
     # macOS sets its own CFBundleVersion on the Strand target and is unaffected by this.
-    CURRENT_PROJECT_VERSION: "455"
+    CURRENT_PROJECT_VERSION: "456"
     SWIFT_VERSION: "5.0"
     # Emit localizable strings so Xcode auto-extracts every LocalizedStringKey into the
     # String Catalog on build (the English (US) base entries).
@@ -315,6 +315,9 @@ targets:
         NSMicrophoneUsageDescription: "NOOP uses the microphone to let you ask the coach a question by voice. The audio is transcribed on-device and never leaves your iPhone."
         NSCalendarsFullAccessUsageDescription: "NOOP adds the workouts you plan with Coach to a NOOP calendar in an account you pick, and, only if you allow it, lets Coach see when you're busy (times only) to plan around it."
         NSCalendarsUsageDescription: "NOOP adds the workouts you plan with Coach to a NOOP calendar in an account you pick."
+        # 12.2.6: Google Calendar live sync. The OAuth client id (iOS type, PKCE, no secret) of the
+        # wearer's own Google Cloud project; empty means the app asks for it to be pasted in once.
+        NOOPGoogleClientID: ""
         # #187: the opt-in AI Coach's "Custom (OpenAI-compatible)" provider can point at a LOCAL LLM on
         # the LAN (Ollama / LM Studio at http://192.168.x.x:11434). ATS blocks cleartext by default;
         # NSAllowsLocalNetworking exempts loopback/.local/private-LAN hosts ONLY — public HTTPS endpoints

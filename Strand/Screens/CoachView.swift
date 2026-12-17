@@ -1093,11 +1093,30 @@ struct CoachView: View {
         guard !trimmed.isEmpty, !coach.sending else { return }
         draft = ""
         composerFocused = false
-        #if os(iOS)
-        coach.scheduleExtraContext = coach.scheduleMode
-            ? NoopCalendarSync.shared.busyContext(today: Repository.dayString(Date())) : ""
-        #endif
-        Task { await coach.send(trimmed) }
+        Task {
+            if coach.scheduleMode {
+                let today = Repository.dayString(Date())
+                let google = GoogleCalendarSync.shared
+                var extra: [String] = []
+                if google.enabled {
+                    extra.append("GOOGLE CALENDAR: sync is ON. Every session the athlete adds to the plan goes straight into the \"NOOP Training\" calendar in their Google account, so tell them a session is in Google Calendar once they add it.")
+                    if UserDefaults.standard.bool(forKey: GoogleCalendarSync.shareBusyKey) {
+                        let busy = await google.busyContext(today: today)
+                        if !busy.isEmpty { extra.append(busy) }
+                    }
+                }
+                #if os(iOS)
+                if extra.count < 2 {
+                    let local = NoopCalendarSync.shared.busyContext(today: today)
+                    if !local.isEmpty { extra.append(local) }
+                }
+                #endif
+                coach.scheduleExtraContext = extra.joined(separator: "\n\n")
+            } else {
+                coach.scheduleExtraContext = ""
+            }
+            await coach.send(trimmed)
+        }
     }
 
     /// K14: Trigger a subtle haptic when the Coach reply arrives. On iOS, a light impact feedback.

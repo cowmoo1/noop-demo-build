@@ -15,9 +15,11 @@ struct CoachScheduleView: View {
     @EnvironmentObject var coach: AICoachEngine
     @EnvironmentObject var repo: Repository
     @ObservedObject private var plan = WorkoutPlanStore.shared
+    @ObservedObject private var google = GoogleCalendarSync.shared
+    @AppStorage(GoogleCalendarSync.shareBusyKey) private var shareBusyTimes = false
+    @AppStorage(GoogleCalendarSync.clientIdKey) private var pastedClientID = ""
     #if os(iOS)
     @ObservedObject private var calendarSync = NoopCalendarSync.shared
-    @AppStorage(NoopCalendarSync.shareBusyKey) private var shareBusyTimes = false
     #endif
 
     /// Sends a prompt through the Coach screen's own send path.
@@ -40,14 +42,18 @@ struct CoachScheduleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            googleCard
             monthCard
             dayCard
             coachCard
             #if os(iOS)
-            calendarCard
+            if !google.enabled { calendarCard }
             #endif
         }
-        .task { await loadRecorded() }
+        .task {
+            google.startWatching(plan)
+            await loadRecorded()
+        }
         .sheet(item: $editing) { session in
             PlannedWorkoutEditor(session: session,
                                  isNew: !plan.sessions.contains { $0.id == session.id }) { saved in
@@ -214,7 +220,7 @@ struct CoachScheduleView: View {
                         .font(StrandFont.body)
                         .foregroundStyle(StrandPalette.textPrimary)
                         .strikethrough(s.done)
-                    Text("\(s.startLabel) · \(s.minutes) min\(s.fromCoach ? " · from Coach" : "")\(s.calendarEventId != nil ? " · in calendar" : "")")
+                    Text("\(s.startLabel) · \(s.minutes) min\(s.fromCoach ? " · from Coach" : "")\(google.isInGoogle(s) ? " · in Google" : (s.calendarEventId != nil ? " · in calendar" : ""))")
                         .font(StrandFont.captionNumber)
                         .foregroundStyle(StrandPalette.textTertiary)
                     if !s.detail.isEmpty {
@@ -318,6 +324,97 @@ struct CoachScheduleView: View {
                         }
                     }
                     .padding(.vertical, 1)
+                }
+            }
+        }
+    }
+
+    // MARK: Google Calendar (12.2.6)
+
+    private var googleSwitch: Binding<Bool> {
+        Binding(
+            get: { google.enabled },
+            set: { on in
+                Task {
+                    if on { await google.turnOn(plan: plan) } else { await google.turnOff() }
+                }
+            })
+    }
+
+    private var googleCard: some View {
+        StrandCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: googleSwitch) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sync with Google Calendar")
+                            .font(StrandFont.headline)
+                            .foregroundStyle(StrandPalette.textPrimary)
+                        Text(google.enabled
+                             ? "On\(google.email.map { " · \($0)" } ?? ""). Your plan updates live in the \"NOOP Training\" calendar."
+                             : "Sign in with Google and Coach's plan is built live in your Google Calendar.")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(StrandPalette.accent)
+                .disabled(google.busy || (!google.enabled && !google.hasClientID))
+                .accessibilityLabel("Sync with Google Calendar")
+
+                if google.busy {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Talking to Google…")
+                            .font(StrandFont.captionNumber)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
+                }
+
+                if !google.enabled && !google.hasClientID {
+                    Text("One-time setup: paste the Google OAuth client ID for this app (an iOS client from Google Cloud with the Calendar API turned on).")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField("123-abc.apps.googleusercontent.com", text: $pastedClientID)
+                        .font(StrandFont.captionNumber)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                }
+
+                if google.enabled {
+                    Toggle(isOn: $shareBusyTimes) {
+                        Text("Let Coach see when I'm busy (times only, never event names)")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textSecondary)
+                    }
+                    .tint(StrandPalette.accent)
+                    HStack {
+                        Button {
+                            google.scheduleSync(plan)
+                        } label: {
+                            Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                                .font(StrandFont.captionNumber)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                        .disabled(google.busy)
+                        Spacer()
+                        if let t = google.lastSynced {
+                            Text("Synced \(t, style: .time)")
+                                .font(StrandFont.captionNumber)
+                                .foregroundStyle(StrandPalette.textTertiary)
+                        }
+                    }
+                }
+
+                if let msg = google.lastMessage {
+                    Text(msg)
+                        .font(StrandFont.captionNumber)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
