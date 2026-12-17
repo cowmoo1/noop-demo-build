@@ -762,9 +762,13 @@ final class AICoachEngine: ObservableObject {
     /// the conversation. Stored text only; the widget never calls the network.
     private func publishLastExchangeToWidget() {
         #if os(iOS)
-        guard let reply = messages.last(where: { $0.role == .assistant }),
+        // 12.2.5: publish only a COMPLETE exchange, meaning the transcript ends on the assistant's reply and the
+        // question sits directly before it. After a failed send the transcript ends on the user's question, and
+        // pairing that with the previous answer showed a new question over an old reply on the widget.
+        guard let reply = messages.last, reply.role == .assistant,
               !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let question = messages.last(where: { $0.role == .user })?.text
+        let before = messages.dropLast().last
+        let question = (before?.role == .user) ? before?.text : nil
         CoachBriefScheduler.publishLastExchange(question: question, reply: reply.text)
         #endif
     }
@@ -1033,9 +1037,12 @@ final class AICoachEngine: ObservableObject {
             var parts: [String] = []
             for s in state.supplements.sorted(by: { $0.name < $1.name }) {
                 let n = state.taken[key]?[s.id.uuidString] ?? 0
-                if n > 0 { parts.append("\(s.name) \(s.dose): \(min(n, s.timesPerDay))/\(s.timesPerDay) taken") }
+                let plan = state.plans[key]?[s.id.uuidString] ?? s.timesPerDay
+                // 12.2.5: when in the day it is taken, so the Coach can tell a missed bedtime dose from a morning one.
+                let when = s.timing.map { " (\($0))" } ?? ""
+                if n > 0 { parts.append("\(s.name) \(s.dose)\(when): \(min(n, plan))/\(plan) taken") }
                 else if offset == 0 { continue }  // today just started; a silent morning is not a miss
-                else { parts.append("\(s.name) \(s.dose): none taken") }
+                else { parts.append("\(s.name) \(s.dose)\(when): none taken") }
             }
             guard !parts.isEmpty else { continue }
             lines.append("  \(key): " + parts.joined(separator: "; "))

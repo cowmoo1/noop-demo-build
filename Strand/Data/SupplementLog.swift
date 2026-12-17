@@ -41,6 +41,31 @@ struct SupplementState: Codable, Equatable, Sendable {
     var supplements: [Supplement] = []
     /// Local day (Repository.dayString) → supplement id → doses taken that day.
     var taken: [String: [String: Int]] = [:]
+    /// 12.2.5: local day → supplement id → doses per day THAT DAY. A past day is scored against the plan
+    /// it was recorded under, so adding a supplement or raising "doses per day" no longer rewrites the
+    /// streak and the 7-day rings. Optional on disk: logs and backups from before 12.2.5 decode unchanged.
+    var plans: [String: [String: Int]] = [:]
+
+    init(supplements: [Supplement] = [], taken: [String: [String: Int]] = [:],
+         plans: [String: [String: Int]] = [:]) {
+        self.supplements = supplements; self.taken = taken; self.plans = plans
+    }
+
+    private enum CodingKeys: String, CodingKey { case supplements, taken, plans }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        supplements = try c.decodeIfPresent([Supplement].self, forKey: .supplements) ?? []
+        taken = try c.decodeIfPresent([String: [String: Int]].self, forKey: .taken) ?? [:]
+        plans = try c.decodeIfPresent([String: [String: Int]].self, forKey: .plans) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(supplements, forKey: .supplements)
+        try c.encode(taken, forKey: .taken)
+        if !plans.isEmpty { try c.encode(plans, forKey: .plans) }
+    }
 }
 
 @MainActor
@@ -76,7 +101,7 @@ final class SupplementStore: ObservableObject {
     }
 
     func isComplete(_ supplement: Supplement, day: String) -> Bool {
-        dosesTaken(supplement, day: day) >= supplement.timesPerDay
+        dosesTaken(supplement, day: day) >= plan(for: supplement, day: day)
     }
 
     /// Tick one dose off. Tapping a row that is already complete undoes one instead, so a mistaken
@@ -84,7 +109,7 @@ final class SupplementStore: ObservableObject {
     func toggle(_ supplement: Supplement, day: String? = nil) {
         let day = day ?? Repository.dayString(Date())
         let had = dosesTaken(supplement, day: day)
-        if had >= supplement.timesPerDay { setTaken(had - 1, for: supplement, day: day) }
+        if had >= plan(for: supplement, day: day) { setTaken(had - 1, for: supplement, day: day) }
         else { setTaken(had + 1, for: supplement, day: day) }
     }
 
@@ -97,13 +122,30 @@ final class SupplementStore: ObservableObject {
     private func setTaken(_ count: Int, for supplement: Supplement, day: String) {
         if state.taken[day] == nil { state.taken[day] = [:] }
         state.taken[day]?[supplement.id.uuidString] = count
+        // 12.2.5: remember the plan this day was recorded under (see `SupplementState.plans`).
+        if state.plans[day]?[supplement.id.uuidString] == nil {
+            state.plans[day, default: [:]][supplement.id.uuidString] = supplement.timesPerDay
+        }
+    }
+
+    /// 12.2.5: the doses per day `supplement` had on `day`: the plan it was recorded under, else today's.
+    func plan(for supplement: Supplement, day: String) -> Int {
+        state.plans[day]?[supplement.id.uuidString] ?? supplement.timesPerDay
+    }
+
+    /// 12.2.5: whether `supplement` was part of the list on `day`. Added later and never recorded on that
+    /// day means it did not exist yet, so it must not turn a finished past day into a missed one.
+    private func isInList(_ supplement: Supplement, on day: String) -> Bool {
+        if state.plans[day]?[supplement.id.uuidString] != nil { return true }
+        if (state.taken[day]?[supplement.id.uuidString] ?? 0) > 0 { return true }
+        return Repository.dayString(supplement.createdAt) <= day
     }
 
     /// Backfill one day's doses for a supplement (12.2.1): set the taken count directly, clamped to
     /// the plan. Used by the history rows' backfill control and by CSV import; a backfilled day is
     /// indistinguishable from a ticked one on purpose — both are "this happened".
     func setDosesTaken(_ count: Int, for supplement: Supplement, day: String) {
-        setTaken(max(0, min(count, supplement.timesPerDay)), for: supplement, day: day)
+        setTaken(max(0, min(count, plan(for: supplement, day: day))), for: supplement, day: day)
     }
 
     /// Result of a CSV import (12.2.1): what landed, what matched, what was skipped.
@@ -160,6 +202,7 @@ final class SupplementStore: ObservableObject {
         var doseCol = exact(["dose", "strength", "amount"])
         var plannedCol = exact(["planned", "per_day", "doses_per_day", "times_per_day"])
         var takenCol = exact(["taken", "count", "doses", "doses_taken"])
+        let timingCol = exact(["timing", "time_of_day", "when"])   // 12.2.5
         if dateCol == nil { dateCol = loose(["date", "day"]) }
         if nameCol == nil { nameCol = loose(["supplement", "name"]) }
         if doseCol == nil { doseCol = loose(["dose"]) }
@@ -176,7 +219,7 @@ final class SupplementStore: ObservableObject {
         for s in state.supplements { byFoldedName[fold(s.name)] = s }
 
         // (day, folded name) → last row wins, matching the other importers' duplicate rule.
-        var pending: [(day: String, name: String, dose: String, planned: Int?, taken: Int)] = []
+        var pending: [(day: String, name: String, dose: String, planned: Int?, taken: Int, timing: String?)] = []
         for row in table.rows {
             guard let dateKey = dateCol, let nameKey = nameCol,
                   let rawDay = row[dateKey], let day = LabMarkerCsvImport.publicCanonicalDay(rawDay),
@@ -195,7 +238,8 @@ final class SupplementStore: ObservableObject {
                 if !t.isEmpty, let n = Int(t) { taken = max(0, n) }
             }
             let dose = doseCol.flatMap { row[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            pending.append((day, name, dose, planned, taken))
+            let timing = timingCol.flatMap { row[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines)
+            pending.append((day, name, dose, planned, taken, (timing?.isEmpty ?? true) ? nil : timing?.lowercased()))
         }
 
         // A supplement the file introduces is dated from the first day the file has it, so its history
@@ -223,7 +267,7 @@ final class SupplementStore: ObservableObject {
             } else {
                 let created = firstDay[key].flatMap { dayParser.date(from: $0) } ?? Date()
                 let fresh = Supplement(name: p.name, dose: p.dose, timesPerDay: p.planned ?? 1,
-                                       createdAt: min(created, Date()))
+                                       createdAt: min(created, Date()), timing: p.timing)
                 state.supplements.append(fresh)
                 byFoldedName[key] = fresh
                 addedIds.insert(fresh.id)
@@ -241,7 +285,13 @@ final class SupplementStore: ObservableObject {
         for (day, counts) in fileCounts {
             for (id, n) in counts {
                 // -1 for "nothing stored" so an explicit 0 can still record a missed day.
-                if n > (state.taken[day]?[id] ?? -1) { state.taken[day, default: [:]][id] = n }
+                if n > (state.taken[day]?[id] ?? -1) {
+                    state.taken[day, default: [:]][id] = n
+                    if state.plans[day]?[id] == nil,
+                       let plan = state.supplements.first(where: { $0.id.uuidString == id })?.timesPerDay {
+                        state.plans[day, default: [:]][id] = plan
+                    }
+                }
             }
         }
         result.supplementsMatched = matchedIds.subtracting(addedIds).count
@@ -269,7 +319,14 @@ final class SupplementStore: ObservableObject {
         var list = state.supplements
         if let i = list.firstIndex(where: { $0.id == supplement.id }) { list[i] = supplement }
         else { list.append(supplement) }
-        state.supplements = list
+        var next = state
+        next.supplements = list
+        // 12.2.5: a plan edit applies from today on; days already recorded keep the plan they had.
+        let today = Repository.dayString(Date())
+        if next.plans[today]?[supplement.id.uuidString] != nil {
+            next.plans[today]?[supplement.id.uuidString] = supplement.timesPerDay
+        }
+        state = next
     }
 
     /// Remove a supplement and its per-day counts (the history would otherwise point at nothing).
@@ -279,27 +336,38 @@ final class SupplementStore: ObservableObject {
             counts.removeValue(forKey: id.uuidString)
             if counts.isEmpty { state.taken.removeValue(forKey: day) } else { state.taken[day] = counts }
         }
+        for (day, var plans) in state.plans {
+            plans.removeValue(forKey: id.uuidString)
+            if plans.isEmpty { state.plans.removeValue(forKey: day) } else { state.plans[day] = plans }
+        }
     }
 
     /// The last `n` local days with the list's plan, newest first, even an empty day between entries.
     func recentDays(_ n: Int = 7, now: Date = Date()) -> [String] {
         var out: [String] = []
-        for offset in 0..<max(1, n) {
-            out.append(Repository.dayString(now.addingTimeInterval(-Double(offset) * 86_400)))
-        }
+        for offset in 0..<max(1, n) { out.append(Repository.dayString(Self.daysAgo(offset, from: now))) }
         return out
+    }
+
+    /// 12.2.5: calendar-day arithmetic. Subtracting 86,400 s lands on the wrong date across a daylight-saving
+    /// change (a 23 or 25 hour day), skipping or repeating one.
+    private static func daysAgo(_ offset: Int, from now: Date) -> Date {
+        Calendar.current.date(byAdding: .day, value: -offset, to: now) ?? now.addingTimeInterval(-Double(offset) * 86_400)
     }
 
     /// 12.2.4: planned and taken doses for one day across the whole list (taken clamped to each plan).
     func dayTotals(_ day: String) -> (taken: Int, planned: Int) {
-        let planned = supplements.reduce(0) { $0 + $1.timesPerDay }
-        let taken = supplements.reduce(0) { $0 + min($1.timesPerDay, dosesTaken($1, day: day)) }
+        let inList = supplements.filter { isInList($0, on: day) }
+        let planned = inList.reduce(0) { $0 + plan(for: $1, day: day) }
+        let taken = inList.reduce(0) { $0 + min(plan(for: $1, day: day), dosesTaken($1, day: day)) }
         return (taken, planned)
     }
 
     /// 12.2.4: mark every supplement's full plan taken for `day`, keeping any extra already recorded.
     func completeDay(_ day: String) {
-        for s in supplements { setDosesTaken(max(dosesTaken(s, day: day), s.timesPerDay), for: s, day: day) }
+        for s in supplements {
+            setDosesTaken(max(dosesTaken(s, day: day), plan(for: s, day: day)), for: s, day: day)
+        }
     }
 
     /// 12.2.4: consecutive fully-taken days, counting back from today. An unfinished today does not
@@ -308,7 +376,7 @@ final class SupplementStore: ObservableObject {
         guard !supplements.isEmpty else { return 0 }
         var count = 0
         for offset in 0..<366 {
-            let day = Repository.dayString(now.addingTimeInterval(-Double(offset) * 86_400))
+            let day = Repository.dayString(Self.daysAgo(offset, from: now))
             let t = dayTotals(day)
             if t.planned > 0, t.taken >= t.planned { count += 1 }
             else if offset == 0 { continue }
@@ -320,12 +388,13 @@ final class SupplementStore: ObservableObject {
     /// Whole log as a table: one row per supplement per day with counts.
     static func csv(_ state: SupplementState) -> String {
         func cell(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        var rows = ["date,supplement,dose,planned,taken,status"]
+        var rows = ["date,supplement,dose,planned,taken,status,timing"]
         for day in state.taken.keys.sorted() {
             for s in state.supplements.sorted(by: { $0.name < $1.name }) {
                 guard let n = state.taken[day]?[s.id.uuidString], n > 0 else { continue }
                 let status = n >= s.timesPerDay ? "complete" : "partial"
-                rows.append([day, cell(s.name), cell(s.dose), String(s.timesPerDay), String(n), status].joined(separator: ","))
+                rows.append([day, cell(s.name), cell(s.dose), String(s.timesPerDay), String(n), status,
+                             cell(s.timing ?? "")].joined(separator: ","))
             }
         }
         return rows.joined(separator: "\n") + "\n"

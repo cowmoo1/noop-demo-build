@@ -21,6 +21,10 @@ struct SettingsView: View {
     @EnvironmentObject var live: LiveState
     @EnvironmentObject var profile: ProfileStore
 
+    #if os(iOS)
+    /// 12.2.5: the saved large-widget layout name shown on the Widget row.
+    @State private var widgetLayoutTitle = WidgetLayoutConfig.load().template.title
+    #endif
     /// Profile-photo picker selection (PhotosUI). Cleared back to nil once the bytes are loaded.
     @State private var avatarPickerItem: PhotosPickerItem?
 
@@ -1596,7 +1600,7 @@ struct SettingsView: View {
                         .font(StrandFont.body)
                         .foregroundStyle(StrandPalette.textPrimary)
                     Spacer()
-                    Text(WidgetLayoutConfig.load().template.title)
+                    Text(widgetLayoutTitle)
                         .font(StrandFont.caption)
                         .foregroundStyle(StrandPalette.textTertiary)
                     Image(systemName: "chevron.right")
@@ -1607,6 +1611,9 @@ struct SettingsView: View {
             }
             .buttonStyle(LiquidPressStyle())
             .accessibilityLabel("Customize widget")
+            // 12.2.5: re-read the saved layout every time this row comes back on screen, so the name
+            // follows a change made inside the picker instead of freezing at its first value.
+            .onAppear { widgetLayoutTitle = WidgetLayoutConfig.load().template.title }
         }
     }
 

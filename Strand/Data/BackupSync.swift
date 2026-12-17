@@ -310,8 +310,19 @@ enum FolderBackup {
         // #1807: an oversize write still WROTE the file, so it is a success here. The folder sync has
         // nowhere to surface a warning and must not report failure for a backup that exists — the
         // interactive export is where the user is told, because that is where they can act on it.
-        switch await DataBackup.writeBackup(checkpoint: checkpoint, to: dest) {
-        case .exported, .exportedOversize: break
+        // 12.2.5: build and verify the zip in a private scratch file first, then hand the finished file to
+        // the folder in one coordinated copy. Writing straight into an iCloud Drive folder let iCloud
+        // upload a half-written file; one backup (2026-12-16) arrived as a zip with no central directory.
+        let stage = FileManager.default.temporaryDirectory
+            .appendingPathComponent("noop-stage-\(nowMs)-" + BackupSync.snapshotName(nowMs))
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let staged = await DataBackup.writeBackup(checkpoint: checkpoint, to: stage)
+        switch staged {
+        case .exported, .exportedOversize:
+            guard Self.copyFinished(stage, to: dest) else {
+                try? FileManager.default.removeItem(at: dest)
+                return false
+            }
         default:
             // Remove whatever this run left behind, and note that this is the OPPOSITE of what the
             // interactive export does with an unverifiable file. The two contexts want opposite answers:
@@ -328,6 +339,25 @@ enum FolderBackup {
         UserDefaults.standard.set(nowMs, forKey: lastKey)
         prune(in: folder)
         return true
+    }
+
+    /// Copies a finished file into place with file coordination (so iCloud sees one complete write) and
+    /// checks the copy is the same size as the source.
+    private static func copyFinished(_ src: URL, to dest: URL) -> Bool {
+        let fm = FileManager.default
+        var coordErr: NSError?
+        var ok = false
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: dest, options: .forReplacing,
+                                                         error: &coordErr) { target in
+            do {
+                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+                try fm.copyItem(at: src, to: target)
+                let a = (try fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.int64Value
+                let b = (try fm.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
+                ok = a != nil && a == b
+            } catch { ok = false }
+        }
+        return ok && coordErr == nil
     }
 
     /// Best-effort retention: delete snapshots beyond `keepCount`. Listing failures are ignored, and

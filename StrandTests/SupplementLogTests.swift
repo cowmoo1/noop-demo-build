@@ -73,7 +73,7 @@ final class SupplementLogTests: XCTestCase {
         store.toggle(d)
 
         let csv = SupplementStore.csv(store.state)
-        XCTAssertTrue(csv.hasPrefix("date,supplement,dose,planned,taken,status\n"))
+        XCTAssertTrue(csv.hasPrefix("date,supplement,dose,planned,taken,status,timing\n"))
         XCTAssertTrue(csv.contains("\(day),\"Omega 3\",\"1 g\",2,1,partial"))
 
         store.toggle(d)
@@ -277,6 +277,54 @@ final class SupplementLogTests: XCTestCase {
         XCTAssertEqual(store.streak(now: now), 3)
         store.setDosesTaken(0, for: a, day: day(1))
         XCTAssertEqual(store.streak(now: now), 1)
+    }
+
+    // MARK: - 12.2.5
+
+    func testAddingASupplementDoesNotRewriteAFinishedPastDay() {
+        let store = makeStore()
+        let a = Supplement(name: "Magnesium", timesPerDay: 1)
+        store.upsert(a)
+        let now = Date()
+        let day = { (n: Int) in Repository.dayString(Calendar.current.date(byAdding: .day, value: -n, to: now)!) }
+        store.completeDay(day(1)); store.completeDay(day(2))
+        XCTAssertEqual(store.streak(now: now), 2)
+        // A supplement added today, and a raised dose count on the old one, must not undo yesterday.
+        store.upsert(Supplement(name: "Creatine", timesPerDay: 1))
+        var raised = a; raised.timesPerDay = 3
+        store.upsert(raised)
+        XCTAssertEqual(store.streak(now: now), 2, "past days keep the plan they were recorded under")
+        XCTAssertEqual(store.dayTotals(day(1)).planned, 1)
+        XCTAssertEqual(store.dayTotals(day(1)).taken, 1)
+    }
+
+    func testRaisingTodaysPlanAppliesToToday() {
+        let store = makeStore()
+        var a = Supplement(name: "Vitamin D", timesPerDay: 1)
+        store.upsert(a)
+        store.toggle(a)
+        let today = Repository.dayString(Date())
+        XCTAssertEqual(store.dayTotals(today).planned, 1)
+        a.timesPerDay = 2
+        store.upsert(a)
+        XCTAssertEqual(store.dayTotals(today).planned, 2)
+    }
+
+    func testPlansAreOptionalForOlderLogs() throws {
+        let old = #"{"supplements":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"Zinc","dose":"","timesPerDay":2,"createdAt":0}],"taken":{"2026-12-01":{"6F9619FF-8B86-D011-B42D-00C04FC964FF":2}}}"#
+        let state = try JSONDecoder.foodLog.decode(SupplementState.self, from: Data(old.utf8))
+        XCTAssertTrue(state.plans.isEmpty)
+        let round = try JSONDecoder.foodLog.decode(SupplementState.self, from: JSONEncoder.foodLog.encode(state))
+        XCTAssertEqual(round, state)
+    }
+
+    func testTimingSurvivesCSVRoundTrip() {
+        let store = makeStore()
+        store.upsert(Supplement(name: "Melatonin", dose: "3 mg", timesPerDay: 1, timing: "bedtime"))
+        store.completeDay(Repository.dayString(Date()))
+        var fresh = SupplementState()
+        SupplementStore.importCSV(SupplementStore.csv(store.state), into: &fresh)
+        XCTAssertEqual(fresh.supplements.first?.timing, "bedtime")
     }
 
     func testTimingIsOptionalForOlderLogs() throws {

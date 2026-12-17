@@ -33,6 +33,8 @@ struct LiquidTodayView: View {
     /// behaviour the comment on the sky branch below has always described. Neither has a SwiftUI
     /// environment key, hence the shared monitor.
     @ObservedObject private var motion = NoopMotionState.shared
+    /// 12.2.5: live heart-rate top-up for today's active calories.
+    @ObservedObject private var liveKcal = LiveCaloriesTracker.shared
     private var poseStill: Bool { motion.poseStill(reduceMotion) }
 
     /// Shared with the real Today's card-customise editor so the two stay in sync.
@@ -464,6 +466,8 @@ struct LiquidTodayView: View {
         .liquidMediumHaptic(trigger: pullHaptic)
         // hydrationSeq joins the id so logging a drink re-reads the card immediately, the same trigger set
         // classic TodayView's reloadHydration() uses.
+        .background(LiveCaloriesFeeder(restingHR: displayDay?.restingHr))
+        .onChangeCompat(of: repo.refreshSeq) { _ in liveKcal.resetAfterStoredRefresh() }
         .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
@@ -2003,7 +2007,10 @@ struct LiquidTodayView: View {
     // surfaces already showed — else NOOP's on-device HR estimate `activeKcalEst`) — one number across the
     // tile, card and the detail it taps to. Mirrors the steps precedence above.
     private var caloriesCount: Double? {
-        importedActiveKcalDay ?? displayDay?.activeKcalEst
+        let stored = importedActiveKcalDay ?? displayDay?.activeKcalEst
+        // 12.2.5: today only, add the live heart-rate part gathered since the last stored refresh.
+        guard selectedDayOffset == 0, liveKcal.extraKcal > 0 else { return stored }
+        return (stored ?? 0) + liveKcal.extraKcal
     }
 
     private var caloriesDetailMetric: MetricDescriptor? {

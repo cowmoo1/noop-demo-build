@@ -258,7 +258,13 @@ struct CoachBriefWidgetView: View {
         text.split(separator: "\n", omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("PLAN:") }
-            .map { $0.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "#", with: "") }
+            .map { $0.replacingOccurrences(of: "**", with: "") }
+            .map { line in
+                // 12.2.5: drop only a leading heading marker ("## Title"), never a "#" inside the text ("#1", "C#").
+                var t = Substring(line)
+                while t.hasPrefix("#") { t = t.dropFirst() }
+                return t.count == line.count ? line : t.trimmingCharacters(in: .whitespaces)
+            }
             .joined(separator: "\n")
     }
 

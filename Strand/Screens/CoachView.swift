@@ -42,6 +42,8 @@ struct CoachView: View {
     @State private var showSupplements = false
     @State private var draftSaveTask: Task<Void, Never>?
     @State private var voiceBaseDraft = ""
+    /// 12.2.5: set when a widget button needs a Coach key that isn't set up yet.
+    @State private var widgetNotice: String?
 
     /// K2: confirmation gate for the destructive "Clear conversation" toolbar action.
     @State private var showClearConfirm = false
@@ -128,6 +130,15 @@ struct CoachView: View {
 
                 privacyFootnote
             } else {
+                // 12.2.5: a widget button that needs the Coach says why nothing opened, instead of landing here silently.
+                if let notice = widgetNotice {
+                    Label(notice, systemImage: "key.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
                 setupCard
             }
         }
@@ -990,7 +1001,11 @@ struct CoachView: View {
     }
 
     private func runWidgetAction(_ action: String) {
-        guard coach.isConfigured else { return }
+        guard coach.isConfigured else {
+            widgetNotice = "Add your Coach key below, then tap the widget again."
+            return
+        }
+        widgetNotice = nil
         // Let the tab switch settle before presenting a sheet or raising the keyboard.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             switch action {

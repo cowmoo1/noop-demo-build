@@ -218,7 +218,8 @@ struct SupplementLogView: View {
 
     private func row(_ s: Supplement) -> some View {
         let taken = store.dosesTaken(s, day: selectedDay)
-        let complete = taken >= s.timesPerDay
+        let plan = store.plan(for: s, day: selectedDay)
+        let complete = taken >= plan
         return Button { store.toggle(s, day: selectedDay) } label: {
             HStack(spacing: 12) {
                 Image(systemName: complete ? "checkmark.circle.fill" : "circle")
@@ -233,9 +234,9 @@ struct SupplementLogView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if s.timesPerDay > 1 {
+                if plan > 1 {
                     HStack(spacing: 4) {
-                        ForEach(0..<s.timesPerDay, id: \.self) { i in
+                        ForEach(0..<plan, id: \.self) { i in
                             Circle()
                                 .fill(i < taken ? Color.green : Color.secondary.opacity(0.25))
                                 .frame(width: 8, height: 8)
@@ -257,7 +258,7 @@ struct SupplementLogView: View {
             }
             Button(role: .destructive) { store.remove(s.id) } label: { Label("Delete", systemImage: "trash") }
         }
-        .accessibilityLabel("\(s.name), \(taken) of \(s.timesPerDay) doses taken")
+        .accessibilityLabel("\(s.name), \(taken) of \(plan) doses taken")
     }
 
     // MARK: - Day labels
