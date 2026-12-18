@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.2.2"
+    static let currentVersion = "12.2.6"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,45 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.6",
+            title: "Coach gets its own page",
+            date: "December 2026",
+            items: [
+                "**Coach page.** More → App → Coach now holds every Coach setting in one place: on or off, provider, model, what it may read, its instructions and the morning brief.",
+                "**Connected apps.** Switches for Google Calendar, Apple Calendar and Apple Health. With a calendar on, changes to your training plan show up there by themselves. Google needs a one-time setup first.",
+                "**Widget has its own row.** The widget picker moved out of Settings to More → App → Widget.",
+                "**What's New is back.** This page skipped the last three updates. It shows after every update again.",
+            ]
+        ),
+        Release(
+            version: "12.2.5",
+            title: "Live calories and safer backups",
+            date: "December 2026",
+            items: [
+                "**Live calories.** The calorie tile on Today climbs while your strap is streaming heart rate and the app is open.",
+                "**Safer iCloud backups.** Each backup is built and checked before it is copied to iCloud.",
+                "**Supplement fixes.** Adding a supplement no longer changes days you already finished.",
+            ]
+        ),
+        Release(
+            version: "12.2.4",
+            title: "Widgets you can make your own",
+            date: "December 2026",
+            items: [
+                "**Build your large widget.** Pick one of four layouts and choose what each spot shows.",
+                "**Coach widget.** Read the latest reply, and jump straight to chat, food, supplements, voice or your calendar.",
+                "**Simpler supplements page.** One short list with a 7-day strip and Take all.",
+            ]
+        ),
+        Release(
+            version: "12.2.3",
+            title: "Plan training with Coach",
+            date: "December 2026",
+            items: [
+                "**Training calendar.** Tap the calendar button beside Send to plan sessions with Coach and add its suggestions with one tap.",
+            ]
+        ),
         Release(
             version: "12.2.2",
             title: "A heart summary for your doctor",

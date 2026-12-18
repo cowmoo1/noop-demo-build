@@ -58,6 +58,11 @@ on:
         description: "PR number to build as merged into main (blank = build this ref as-is)"
         required: false
         default: ""
+      screenshots:
+        description: "Also take simulator screenshots of the demo screens (iOS leg)"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # Keyed on the PR when one is given, so two probes of the SAME pr supersede each other while probes
@@ -130,6 +135,44 @@ jobs:
           -destination '${{ matrix.destination }}' ${{ matrix.extra_args }}
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
           build
+
+      # On request only: real renders of the DEBUG demo screens, sample data, uploaded as an artifact.
+      - name: Screenshots
+        if: matrix.scheme == 'NOOPiOS' && inputs.screenshots
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/*.app' -maxdepth 6 -name 'NOOP*.app' | grep -vi watch | head -1)
+          ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          DEV=$(xcrun simctl list devices available | grep -E 'iPhone 17 Pro \(|iPhone 17 \(|iPhone 16' | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "app=$APP id=$ID device=$DEV"
+          xcrun simctl boot "$DEV" && xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl ui "$DEV" appearance dark
+          xcrun simctl status_bar "$DEV" override --time 9:41 --batteryState charged --batteryLevel 100
+          xcrun simctl install "$DEV" "$APP"
+          mkdir -p shots
+          COMMON=(--demo-seed -theme.appearance dark -ai.provider custom -ai.customConnected YES -ai.customBaseURL http://localhost:11434/v1 -ai.model demo-model -ai.dataConsent YES)
+          shot() { name=$1; shift
+            xcrun simctl terminate "$DEV" "$ID" 2>/dev/null || true
+            xcrun simctl launch "$DEV" "$ID" "${COMMON[@]}" "$@"
+            sleep 12
+            xcrun simctl io "$DEV" screenshot "shots/$name.png"; }
+          shot warmup --demo-screen widget
+          shot 1-more --demo-tab 4 -more.expandedSections App
+          shot 2-coach-top --demo-screen coachsettings
+          shot 3-coach-middle --demo-screen coachsettingsmiddle
+          shot 4-coach-bottom --demo-screen coachsettingsbottom
+          shot 5-widget --demo-screen widget
+          shot 6-calendar --demo-screen coachcalendar
+          shot 7-whatsnew --demo-screen whatsnew
+
+      - name: Upload screenshots
+        if: matrix.scheme == 'NOOPiOS' && inputs.screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          retention-days: 14
 
       # Run the app-target unit tests (StrandTests, wired into the Strand scheme's test action in
       # project.yml). ONLY the macOS/Strand leg: StrandTests is hosted in the macOS app; the NOOPiOS

@@ -45,7 +45,14 @@ struct RootTabView: View {
     @State private var routedPillar: NavRouter.Destination?
     /// Selected tab — bound so tab switches can crossfade (README §Motion: ~240ms opacity swap
     /// between tab roots, calm easing). Defaults to Today.
-    @State private var selectedTab: Int = 0
+    @State private var selectedTab: Int = {
+        #if DEBUG
+        // `--demo-tab <0-4>`: open the shell on one tab for screenshots.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--demo-tab"), i + 1 < args.count, let t = Int(args[i + 1]) { return t }
+        #endif
+        return 0
+    }()
     /// One `NavigationPath` per tab, indexed by tab tag. Re-tapping the already-active tab pops
     /// that tab's stack to its root (#135) by clearing its path — an animated pop that leaves the
     /// root view alive, so an at-root re-tap keeps scroll position and never re-runs `.task`

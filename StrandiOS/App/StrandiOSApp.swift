@@ -615,8 +615,33 @@ enum DemoScreens {
         // + self-service pairing guidance, screenshot-able WITHOUT reproducing the bond refusal on real
         // hardware.
         case "bondrefused": return AnyView(BondRefusedDemoScreen())
+        // 12.2.6: the Coach page at three scroll positions, the widget picker, the calendar, What's New.
+        case "coachsettings": return AnyView(CoachSettingsView(showsDone: false))
+        case "coachsettingsmiddle":
+            return AnyView(CoachSettingsView(showsDone: false).defaultScrollAnchor(.center))
+        case "coachsettingsbottom":
+            return AnyView(CoachSettingsView(showsDone: false).defaultScrollAnchor(.bottom))
+        case "widget":   return AnyView(WidgetSettingsView())
+        case "coachcalendar": return AnyView(CoachCalendarDemoHost())
+        case "whatsnew": return AnyView(WhatsNewView(onClose: {}))
         default:         return nil
         }
+    }
+}
+
+/// DEBUG-only: the Coach calendar with a few sample sessions, no AI provider needed.
+private struct CoachCalendarDemoHost: View {
+    var body: some View {
+        ScrollView { CoachScheduleView(onPrompt: { _ in }).padding() }
+            .onAppear {
+                let plan = WorkoutPlanStore.shared
+                guard plan.sessions.isEmpty else { return }
+                let samples = [(0, "Easy run", 40), (2, "Intervals 6 x 400 m", 50), (3, "Upper body", 45), (5, "Long run", 75)]
+                for (offset, title, minutes) in samples {
+                    let day = Repository.dayString(Date().addingTimeInterval(Double(offset) * 86_400))
+                    plan.upsert(PlannedWorkout(day: day, title: title, minutes: minutes, fromCoach: true))
+                }
+            }
     }
 }
 #endif
