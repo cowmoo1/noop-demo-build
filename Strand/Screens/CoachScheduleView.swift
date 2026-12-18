@@ -16,8 +16,6 @@ struct CoachScheduleView: View {
     @EnvironmentObject var repo: Repository
     @ObservedObject private var plan = WorkoutPlanStore.shared
     @ObservedObject private var google = GoogleCalendarSync.shared
-    @AppStorage(GoogleCalendarSync.shareBusyKey) private var shareBusyTimes = false
-    @AppStorage(GoogleCalendarSync.clientIdKey) private var pastedClientID = ""
     #if os(iOS)
     @ObservedObject private var calendarSync = NoopCalendarSync.shared
     #endif
@@ -42,16 +40,19 @@ struct CoachScheduleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            googleCard
+            CoachGoogleCalendarCard()
             monthCard
             dayCard
             coachCard
             #if os(iOS)
-            if !google.enabled { calendarCard }
+            if !google.enabled { CoachAppleCalendarCard() }
             #endif
         }
         .task {
             google.startWatching(plan)
+            #if os(iOS)
+            calendarSync.startWatching(plan)
+            #endif
             await loadRecorded()
         }
         .sheet(item: $editing) { session in
@@ -328,163 +329,6 @@ struct CoachScheduleView: View {
             }
         }
     }
-
-    // MARK: Google Calendar (12.2.6)
-
-    private var googleSwitch: Binding<Bool> {
-        Binding(
-            get: { google.enabled },
-            set: { on in
-                Task {
-                    if on { await google.turnOn(plan: plan) } else { await google.turnOff() }
-                }
-            })
-    }
-
-    private var googleCard: some View {
-        StrandCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: googleSwitch) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sync with Google Calendar")
-                            .font(StrandFont.headline)
-                            .foregroundStyle(StrandPalette.textPrimary)
-                        Text(google.enabled
-                             ? "On\(google.email.map { " · \($0)" } ?? ""). Your plan updates live in the \"NOOP Training\" calendar."
-                             : "Sign in with Google and Coach's plan is built live in your Google Calendar.")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .tint(StrandPalette.accent)
-                .disabled(google.busy || (!google.enabled && !google.hasClientID))
-                .accessibilityLabel("Sync with Google Calendar")
-
-                if google.busy {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Talking to Google…")
-                            .font(StrandFont.captionNumber)
-                            .foregroundStyle(StrandPalette.textTertiary)
-                    }
-                }
-
-                if !google.enabled && !google.hasClientID {
-                    Text("One-time setup: paste the Google OAuth client ID for this app (an iOS client from Google Cloud with the Calendar API turned on).")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    TextField("123-abc.apps.googleusercontent.com", text: $pastedClientID)
-                        .font(StrandFont.captionNumber)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                }
-
-                if google.enabled {
-                    Toggle(isOn: $shareBusyTimes) {
-                        Text("Let Coach see when I'm busy (times only, never event names)")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                    }
-                    .tint(StrandPalette.accent)
-                    HStack {
-                        Button {
-                            google.scheduleSync(plan)
-                        } label: {
-                            Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
-                                .font(StrandFont.captionNumber)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .disabled(google.busy)
-                        Spacer()
-                        if let t = google.lastSynced {
-                            Text("Synced \(t, style: .time)")
-                                .font(StrandFont.captionNumber)
-                                .foregroundStyle(StrandPalette.textTertiary)
-                        }
-                    }
-                }
-
-                if let msg = google.lastMessage {
-                    Text(msg)
-                        .font(StrandFont.captionNumber)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    // MARK: NOOP calendar (iOS)
-
-    #if os(iOS)
-    private var calendarCard: some View {
-        StrandCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("NOOP CALENDAR")
-                    .font(StrandFont.overline)
-                    .tracking(StrandFont.overlineTracking)
-                    .foregroundStyle(StrandPalette.textTertiary)
-
-                if !calendarSync.authorized {
-                    Text(calendarSync.denied
-                         ? "Calendar access is off. Turn it on in Settings → NOOP → Calendars to send your plan to a NOOP calendar."
-                         : "Send your plan to a \"NOOP\" calendar in your Google (or iCloud) account, so it shows in Google Calendar and can be shared from there. Add your Google account first in iPhone Settings → Calendar → Accounts.")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !calendarSync.denied {
-                        Button("Allow calendar access") { Task { await calendarSync.requestAccess() } }
-                            .font(StrandFont.subhead)
-                    }
-                } else if let cal = calendarSync.noopCalendar {
-                    Text("Linked to \"NOOP\" in \(cal.source.title).")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                    Button {
-                        calendarSync.sync(plan, today: today)
-                    } label: {
-                        Label("Send plan to calendar", systemImage: "calendar.badge.plus")
-                            .font(StrandFont.subhead)
-                    }
-                    Toggle(isOn: $shareBusyTimes) {
-                        Text("Let Coach see when I'm busy (times only, never event names)")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                    }
-                    .tint(StrandPalette.accent)
-                } else {
-                    Text("Pick the account to make the NOOP calendar in:")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                    ForEach(calendarSync.writableSources, id: \.sourceIdentifier) { source in
-                        Button {
-                            calendarSync.ensureCalendar(in: source)
-                        } label: {
-                            Label(source.title, systemImage: "calendar")
-                                .font(StrandFont.subhead)
-                        }
-                    }
-                    if calendarSync.writableSources.isEmpty {
-                        Text("No calendar accounts found on this iPhone.")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textTertiary)
-                    }
-                }
-                if let msg = calendarSync.lastMessage {
-                    Text(msg).font(StrandFont.captionNumber).foregroundStyle(StrandPalette.textTertiary)
-                }
-            }
-            .foregroundStyle(StrandPalette.textPrimary)
-        }
-        .onAppear { calendarSync.refreshStatus() }
-    }
-    #endif
 
     // MARK: Data
 

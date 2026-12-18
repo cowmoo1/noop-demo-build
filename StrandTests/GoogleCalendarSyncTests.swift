@@ -75,7 +75,8 @@ final class GoogleCalendarSyncTests: XCTestCase {
     }
 
     func testFreeBusyGroupsByLocalDayAndSplitsMidnight() {
-        let tz = TimeZone(identifier: "America/Edmonton")!
+        // A fixed offset, not a named zone: the runner's time-zone rules change under a named one.
+        let tz = TimeZone(secondsFromGMT: -7 * 3600)!
         let json = #"""
         {"calendars":{"primary":{"busy":[
           {"start":"2026-12-18T16:00:00Z","end":"2026-12-18T17:30:00Z"},
@@ -85,5 +86,16 @@ final class GoogleCalendarSyncTests: XCTestCase {
         let out = GoogleCalendarAPI.busyByDay(Data(json.utf8), timeZone: tz)
         XCTAssertEqual(out["2026-12-18"], ["09:00–10:30", "23:00–24:00"])
         XCTAssertEqual(out["2026-12-19"], ["00:00–01:00"])
+    }
+
+    @MainActor
+    func testAppleHealthBlockSummarisesAndSkipsEmptyMetrics() {
+        let block = AICoachEngine.appleHealthBlock([
+            "steps": [("2026-12-17", 9000), ("2026-12-16", 7000)],
+            "weight": [],
+        ])
+        XCTAssertTrue(block.contains("Steps: average 8000 over 2 days, latest 9000 (2026-12-17)"), block)
+        XCTAssertFalse(block.contains("Weight"))
+        XCTAssertEqual(AICoachEngine.appleHealthBlock([:]), "")
     }
 }

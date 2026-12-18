@@ -1,5 +1,6 @@
 import Foundation
 #if os(iOS)
+import Combine
 import EventKit
 #endif
 
@@ -267,13 +268,60 @@ final class NoopCalendarSync: ObservableObject {
     static let calendarIdKey = "coach.noopCalendarId"
     /// Whether the Coach may see the wearer's busy TIMES (never titles) for the next 14 days.
     static let shareBusyKey = "coach.shareBusyTimes"
+    /// 12.2.6: the Apple Calendar switch. Unset counts as on for someone who already linked a calendar.
+    static let enabledKey = "coach.appleCalendarSync"
 
     private let store = EKEventStore()
     @Published private(set) var authorized = false
     @Published private(set) var denied = false
     @Published var lastMessage: String?
+    @Published private(set) var enabled: Bool
+    @Published private(set) var lastSynced: Date?
+    private var watch: AnyCancellable?
 
-    init() { refreshStatus() }
+    init() {
+        let d = UserDefaults.standard
+        enabled = d.object(forKey: Self.enabledKey) as? Bool ?? (d.string(forKey: Self.calendarIdKey) != nil)
+        refreshStatus()
+    }
+
+    /// Follow the plan while the switch is on. `calendarEventId` is blanked before comparing because a
+    /// sync writes it back into the plan, which would otherwise start the next sync.
+    func startWatching(_ plan: WorkoutPlanStore) {
+        guard watch == nil else { return }
+        watch = plan.$state
+            .map { state in state.sessions.map { s -> PlannedWorkout in var c = s; c.calendarEventId = nil; return c } }
+            .removeDuplicates()
+            .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
+            .sink { [weak self, weak plan] _ in
+                guard let self, let plan, self.enabled, self.noopCalendar != nil else { return }
+                self.sync(plan, today: Repository.dayString(Date()))
+            }
+    }
+
+    func turnOn(plan: WorkoutPlanStore) async {
+        lastMessage = nil
+        refreshStatus()
+        if !authorized && !denied { await requestAccess() }
+        guard authorized else {
+            lastMessage = "Calendar access is off. Turn it on in iPhone Settings → NOOP → Calendars, then try again."
+            return
+        }
+        setEnabled(true)
+        startWatching(plan)
+        if noopCalendar == nil, writableSources.count == 1 { ensureCalendar(in: writableSources[0]) }
+        if noopCalendar != nil { sync(plan, today: Repository.dayString(Date())) }
+    }
+
+    func turnOff() {
+        setEnabled(false)
+        lastMessage = "Apple Calendar sync is off. Sessions already sent stay in your calendar."
+    }
+
+    private func setEnabled(_ on: Bool) {
+        enabled = on
+        UserDefaults.standard.set(on, forKey: Self.enabledKey)
+    }
 
     func refreshStatus() {
         let s = EKEventStore.authorizationStatus(for: .event)
@@ -290,13 +338,13 @@ final class NoopCalendarSync: ObservableObject {
         refreshStatus()
     }
 
-    /// Accounts that can hold a new calendar, Google (CalDAV) first.
+    /// Accounts that can hold a new calendar, iCloud first (Google has its own switch since 12.2.6).
     var writableSources: [EKSource] {
         let kinds: [EKSourceType] = [.calDAV, .exchange, .local]
         let ok = store.sources.filter { kinds.contains($0.sourceType) }
         return ok.sorted { a, b in
-            let ga = a.title.localizedCaseInsensitiveContains("gmail") || a.title.localizedCaseInsensitiveContains("google")
-            let gb = b.title.localizedCaseInsensitiveContains("gmail") || b.title.localizedCaseInsensitiveContains("google")
+            let ga = a.title.localizedCaseInsensitiveContains("icloud")
+            let gb = b.title.localizedCaseInsensitiveContains("icloud")
             if ga != gb { return ga }
             return a.title < b.title
         }
@@ -340,26 +388,56 @@ final class NoopCalendarSync: ObservableObject {
             return 0
         }
         var written = 0
+        var failure: String?
+        var linked: [(session: PlannedWorkout, event: EKEvent)] = []
         for s in plan.sessions where s.day >= today {
             guard let start = Self.startDate(s) else { continue }
-            let event = s.calendarEventId.flatMap { store.event(withIdentifier: $0) }
-                ?? EKEvent(eventStore: store)
+            let title = s.done ? "✓ \(s.title)" : s.title
+            let end = start.addingTimeInterval(Double(s.minutes) * 60)
+            let notes = [s.detail, "Planned with NOOP Coach"].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let existing = s.calendarEventId.flatMap { store.event(withIdentifier: $0) }
+                ?? unlinkedEvent(title: s.title, start: start, end: end, in: cal)
+            let event = existing ?? EKEvent(eventStore: store)
+            if existing != nil, event.title == title, event.startDate == start, event.endDate == end,
+               event.notes == notes, event.calendar?.calendarIdentifier == cal.calendarIdentifier {
+                linked.append((s, event))
+                continue
+            }
             event.calendar = cal
-            event.title = s.done ? "✓ \(s.title)" : s.title
+            event.title = title
             event.startDate = start
-            event.endDate = start.addingTimeInterval(Double(s.minutes) * 60)
-            event.notes = [s.detail, "Planned with NOOP Coach"].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            event.endDate = end
+            event.notes = notes
             do {
                 try store.save(event, span: .thisEvent, commit: false)
-                plan.setCalendarEventId(event.eventIdentifier, for: s.id)
+                linked.append((s, event))
                 written += 1
             } catch {
-                lastMessage = "Couldn't save \(s.title): \(error.localizedDescription)"
+                failure = "Couldn't save \(s.title): \(error.localizedDescription)"
             }
         }
-        do { try store.commit() } catch { lastMessage = error.localizedDescription; return 0 }
-        lastMessage = written == 0 ? "Nothing upcoming to send." : "Sent \(written) session\(written == 1 ? "" : "s") to the NOOP calendar."
+        do { try store.commit() } catch {
+            store.reset()
+            lastMessage = error.localizedDescription
+            return 0
+        }
+        // Read identifiers only after the commit: a new event is not guaranteed one before it, and a
+        // missing identifier would make the next live sync add the session a second time.
+        for (s, event) in linked {
+            let id: String? = event.eventIdentifier
+            if let id, id != s.calendarEventId { plan.setCalendarEventId(id, for: s.id) }
+        }
+        lastSynced = Date()
+        lastMessage = failure
         return written
+    }
+
+    /// An event already in the NOOP calendar for this session that the plan holds no identifier for.
+    private func unlinkedEvent(title: String, start: Date, end: Date, in cal: EKCalendar) -> EKEvent? {
+        let pred = store.predicateForEvents(withStart: start, end: end, calendars: [cal])
+        return store.events(matching: pred).first {
+            $0.startDate == start && ($0.title == title || $0.title == "✓ \(title)")
+        }
     }
 
     /// Remove a session's event from the NOOP calendar (used when the session is deleted).
@@ -385,7 +463,7 @@ final class NoopCalendarSync: ObservableObject {
 
     /// The Coach's view of the next 14 days' busy times, when the wearer allowed it.
     func busyContext(today: String) -> String {
-        guard authorized, UserDefaults.standard.bool(forKey: Self.shareBusyKey),
+        guard enabled, authorized, UserDefaults.standard.bool(forKey: Self.shareBusyKey),
               let start = Self.dayStart(today) else { return "" }
         var lines: [String] = []
         for offset in 0..<14 {

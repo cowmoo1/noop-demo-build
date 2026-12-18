@@ -1098,15 +1098,19 @@ struct CoachView: View {
                 let today = Repository.dayString(Date())
                 let google = GoogleCalendarSync.shared
                 var extra: [String] = []
+                var hasBusy = false
                 if google.enabled {
                     extra.append("GOOGLE CALENDAR: sync is ON. Every session the athlete adds to the plan goes straight into the \"NOOP Training\" calendar in their Google account, so tell them a session is in Google Calendar once they add it.")
                     if UserDefaults.standard.bool(forKey: GoogleCalendarSync.shareBusyKey) {
                         let busy = await google.busyContext(today: today)
-                        if !busy.isEmpty { extra.append(busy) }
+                        if !busy.isEmpty { extra.append(busy); hasBusy = true }
                     }
                 }
                 #if os(iOS)
-                if extra.count < 2 {
+                if NoopCalendarSync.shared.enabled && NoopCalendarSync.shared.noopCalendar != nil {
+                    extra.append("APPLE CALENDAR: sync is ON. Every session the athlete adds to the plan also goes into the \"NOOP\" calendar on their iPhone.")
+                }
+                if !hasBusy {
                     let local = NoopCalendarSync.shared.busyContext(today: today)
                     if !local.isEmpty { extra.append(local) }
                 }

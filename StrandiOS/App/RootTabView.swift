@@ -496,6 +496,9 @@ struct RootTabView: View {
                     MoreRow("NOOP Limitations", "list.bullet.rectangle", .noopLimitations)
                 }
                 moreSection("App") {
+                    // 12.2.6: the Coach's settings + connected apps, and the widget picker (out of Settings).
+                    MoreRow("Coach", "sparkles", .coachSettings)
+                    MoreRow("Widget", "rectangle.3.group.fill", .widget)
                     // #805/#811: the v7.3.1 #766 alarm consolidation moved Smart Alarm under a single
                     // "Alarms" sidebar entry (RootView .smartAlarm) but the regression dropped the row
                     // from the iPhone More list, leaving Alarms unreachable on iPhone. Restore it here
@@ -601,6 +604,7 @@ private enum MoreDestination: Hashable {
     case live, workouts, liftLog, health, labBook, stress, breathe, intervals, rhythm
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, testCentre, siriShortcuts, powerSaving, settings
+    case coachSettings, widget
 
     @ViewBuilder var destination: some View {
         switch self {
@@ -632,6 +636,8 @@ private enum MoreDestination: Hashable {
         case .siriShortcuts:   SiriShortcutsSettingsView()
         case .powerSaving:     PowerSavingView()
         case .settings:        SettingsView()
+        case .coachSettings:   CoachSettingsView(showsDone: false)
+        case .widget:          WidgetSettingsView()
         }
     }
 }

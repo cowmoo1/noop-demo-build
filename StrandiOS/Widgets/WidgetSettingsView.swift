@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 import StrandDesign
 
-/// Settings › Widget (12.2.4): pick the large NOOP widget's layout and what each slot shows.
+/// More › Widget (12.2.4): pick the large NOOP widget's layout and what each slot shows.
 /// Every change saves to the shared App Group straight away and asks the widget to redraw.
 struct WidgetSettingsView: View {
     @State private var config = WidgetLayoutConfig.load()

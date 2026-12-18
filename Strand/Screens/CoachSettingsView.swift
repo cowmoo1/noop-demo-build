@@ -5,17 +5,31 @@ import StrandDesign
 /// (#2243). Holds the surfaces that used to stack above the transcript: the data-sharing consent, the
 /// two further opt-ins that depend on it, the editable coach instructions, and the morning brief.
 ///
-/// Connection management (the provider pill, Update key, Clear conversation, Disconnect) stays on
-/// `CoachView`, where both the conversation and the key editor are visible. The Kotlin twin
-/// `CoachSettingsScreen` splits on the same line.
+/// 12.2.6: also the "Coach" row in the iPhone's More tab, so it carries everything about the coach: the
+/// master switch and provider connection, the settings above, and the apps the coach is connected to
+/// (`CoachConnectionsView`). First-time provider setup still lives on `CoachView`'s setup card. The
+/// Kotlin twin `CoachSettingsScreen` does not have the connections yet.
 ///
-/// Presented as a sheet rather than pushed. CoachView appears in three places between the two
+/// Presented as a sheet from the Coach screen, and pushed (`showsDone: false`) from More. CoachView appears in three places between the two
 /// platforms (a macOS route, an iPhone tab root whose navigation bar is hidden, and an iPhone pillar
 /// sheet), and a sheet is the one presentation that behaves the same in all three without depending on
 /// an enclosing NavigationStack.
 struct CoachSettingsView: View {
     @EnvironmentObject var coach: AICoachEngine
+    @EnvironmentObject private var router: NavRouter
     @Environment(\.dismiss) private var dismiss
+
+    /// False when pushed from More, where the navigation bar's back button is the way out.
+    private let showsDone: Bool
+
+    init(showsDone: Bool = true) { self.showsDone = showsDone }
+
+    /// The Coach master switch, the same key Settings writes.
+    @AppStorage("noop.coachEnabled") private var coachEnabled = true
+    @State private var keyDraft = ""
+    @State private var showKeyEditor = false
+    @State private var confirmClear = false
+    @State private var confirmDisconnect = false
 
     /// Morning-brief settings, read from `CoachBriefScheduler` on init exactly as `CoachView` did
     /// before the split. This screen can now be the first to render them.
@@ -41,13 +55,25 @@ struct CoachSettingsView: View {
                        subtitle: "What the coach may read, how it is told to answer, and when it writes to you.",
                        topBackground: liquidScaffoldSky(),
                        trailing: {
-                           Button("Done") { dismiss() }
-                               .buttonStyle(.plain)
-                               .font(StrandFont.subhead)
-                               .foregroundStyle(StrandPalette.accent)
-                               .accessibilityLabel("Close coach settings")
+                           if showsDone {
+                               Button("Done") { dismiss() }
+                                   .buttonStyle(.plain)
+                                   .font(StrandFont.subhead)
+                                   .foregroundStyle(StrandPalette.accent)
+                                   .accessibilityLabel("Close coach settings")
+                           }
                        }) {
-            modelBar
+            connectionBar
+            if coach.isConfigured { modelBar }
+
+            Text("Connected apps").strandOverline()
+            CoachGoogleCalendarCard()
+            #if os(iOS)
+            CoachAppleCalendarCard()
+            #endif
+            CoachAppleHealthCard()
+
+            Text("What Coach knows and does").strandOverline()
             consentBar
             // v5: a SECOND opt-in, only meaningful once data access is on, folds a summary of the
             // new on-device signals (your strongest patterns + Lab Book) into the coach context.
@@ -59,6 +85,108 @@ struct CoachSettingsView: View {
         // Opening this screen is the moment a stale catalogue is worth refreshing: a key exists here by
         // definition, and the picker above is about to be read. Rate-limited and silent on failure.
         .task { await coach.refreshModelsIfStale() }
+    }
+
+    /// The master switch, and the provider connection the Coach screen's own menu also manages.
+    private var connectionBar: some View {
+        NoopCard(padding: 14, tint: StrandPalette.chargeColor) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $coachEnabled) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("AI Coach")
+                            .font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
+                        Text(coachEnabled
+                             ? "On: Coach has its own tab."
+                             : "Off: the Coach tab and the morning brief are gone. Your key is kept.")
+                            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch).tint(StrandPalette.accent)
+                .onChangeCompat(of: coachEnabled) { on in CoachBriefScheduler.applyMasterSwitch(on) }
+
+                Divider().overlay(StrandPalette.hairline)
+                if coach.isConfigured { connectedControls } else { notConnected }
+            }
+        }
+        .confirmationDialog("Clear conversation?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { coach.clearConversation() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Disconnect the provider?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive) { coach.disconnect() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This forgets the saved key and clears the conversation.")
+        }
+    }
+
+    @ViewBuilder private var notConnected: some View {
+        Text("No AI provider is connected yet.")
+            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+        if coachEnabled {
+            NoopButton("Set up in Coach", systemImage: "sparkles", kind: .secondary) {
+                if showsDone { dismiss() }
+                router.requestedDestination = .coach
+            }
+        }
+    }
+
+    @ViewBuilder private var connectedControls: some View {
+        Text("Connected to \(coach.provider.displayName)")
+            .font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
+        if coach.provider == .custom {
+            TextField("http://localhost:11434/v1", text: $coach.customBaseURL)
+                .font(StrandFont.captionNumber)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+                .accessibilityLabel("Server address")
+        }
+        if showKeyEditor {
+            SecureField("Paste your \(coach.provider.displayName) API key", text: $keyDraft)
+                .textFieldStyle(.roundedBorder)
+                .font(StrandFont.body)
+                .onSubmit(saveKey)
+            HStack {
+                NoopButton("Save key", systemImage: "key.fill", kind: .primary, action: saveKey)
+                    .disabled(trimmedKey.isEmpty)
+                Spacer()
+                Button("Cancel") { keyDraft = ""; showKeyEditor = false }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
+        } else {
+            connectionAction("Update key", "key.fill") { showKeyEditor = true }
+        }
+        connectionAction("Clear conversation", "trash") { confirmClear = true }
+            .disabled(coach.messages.isEmpty)
+        connectionAction("Disconnect", "xmark.circle") { confirmDisconnect = true }
+    }
+
+    private func connectionAction(_ title: LocalizedStringKey, _ icon: String,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(StrandFont.footnote)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(StrandPalette.accent)
+    }
+
+    private var trimmedKey: String { keyDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func saveKey() {
+        guard !trimmedKey.isEmpty else { return }
+        coach.setKey(trimmedKey)
+        guard coach.errorText == nil else { return }
+        keyDraft = ""
+        showKeyEditor = false
     }
 
     /// Which model answers, and the control that refreshes the list of them.

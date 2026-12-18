@@ -6,7 +6,7 @@ import StrandDesign
 struct NOOPEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot
-    /// Settings › Widget choice for the large family (12.2.4).
+    /// More › Widget choice for the large family (12.2.4).
     var layout: WidgetLayoutConfig = .standard
 }
 
@@ -206,7 +206,7 @@ struct NOOPWidgetView: View {
 
     // MARK: - Home Screen: systemLarge
 
-    /// The large widget follows the template chosen in Settings › Widget (12.2.4). Tiles stretch to the
+    /// The large widget follows the template chosen in More › Widget (12.2.4). Tiles stretch to the
     /// full height so the square is filled instead of leaving a gap under the stats.
     private var large: some View {
         let config = entry.layout
@@ -624,7 +624,7 @@ struct NOOPWidget: Widget {
             }
         }
         .configurationDisplayName("NOOP")
-        .description("Charge, Effort and Rest at a glance. Pick the large widget's layout and data in NOOP › Settings › Widget.")
+        .description("Charge, Effort and Rest at a glance. Pick the large widget's layout and data in NOOP › More › Widget.")
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge,
             .accessoryCircular, .accessoryInline, .accessoryRectangular

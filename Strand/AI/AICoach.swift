@@ -993,6 +993,10 @@ final class AICoachEngine: ObservableObject {
         if !food.isEmpty { ctx += "\n\n" + food }
         let supps = Self.supplementLogBlock(SupplementStore.shared.state)
         if !supps.isEmpty { ctx += "\n\n" + supps }
+        if UserDefaults.standard.bool(forKey: Self.appleHealthKey) {
+            let block = await appleHealthBlock()
+            if !block.isEmpty { ctx += "\n\n" + block }
+        }
         if includeOnDeviceSignals {
             let block = await onDeviceSignalsBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
@@ -1004,6 +1008,47 @@ final class AICoachEngine: ObservableObject {
             ctx += "\n\n" + WorkoutPlanStore.scheduleInstruction(today: today)
         }
         return ctx
+    }
+
+    // MARK: Apple Health (12.2.6)
+
+    /// The "Share Apple Health with Coach" switch (More › Coach). OFF by default, and it only counts
+    /// while `dataConsent` is on, because `buildFullContext` is not reached without it.
+    static let appleHealthKey = "coach.includeAppleHealth"
+
+    /// The Apple Health metrics the Coach gets: series key, label, unit, decimals.
+    static let appleHealthMetrics: [(key: String, label: String, unit: String, decimals: Int)] = [
+        ("steps", "Steps", "", 0),
+        ("active_kcal", "Active energy", " kcal", 0),
+        ("resting_hr", "Resting HR", " bpm", 0),
+        ("hrv", "HRV (SDNN)", " ms", 0),
+        ("resp_rate", "Respiratory rate", " /min", 1),
+        ("spo2", "Blood oxygen", " %", 1),
+        ("asleep_min", "Time asleep", " min", 0),
+        ("vo2max", "VO2 max", " ml/kg/min", 1),
+        ("weight", "Weight", " kg", 1),
+        ("body_fat", "Body fat", " %", 1),
+    ]
+
+    private func appleHealthBlock() async -> String {
+        var series: [String: [(day: String, value: Double)]] = [:]
+        for m in Self.appleHealthMetrics {
+            series[m.key] = await repo.series(key: m.key, source: "apple-health", days: 30)
+        }
+        return Self.appleHealthBlock(series)
+    }
+
+    /// One summary line per metric (30-day average and the latest day), never raw samples.
+    static func appleHealthBlock(_ series: [String: [(day: String, value: Double)]]) -> String {
+        var lines: [String] = []
+        for m in appleHealthMetrics {
+            guard let points = series[m.key]?.sorted(by: { $0.day < $1.day }), let last = points.last else { continue }
+            let avg = points.map(\.value).reduce(0, +) / Double(points.count)
+            let f = "%.\(m.decimals)f"
+            lines.append("  \(m.label): average \(String(format: f, avg))\(m.unit) over \(points.count) day\(points.count == 1 ? "" : "s"), latest \(String(format: f, last.value))\(m.unit) (\(last.day))")
+        }
+        guard !lines.isEmpty else { return "" }
+        return (["APPLE HEALTH, last 30 days (a separate source from the strap numbers above):"] + lines).joined(separator: "\n")
     }
 
     /// The last 3 days of the food log: the user's own words plus any estimate.

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The large NOOP widget's layout choice (12.2.4), set in Settings › Widget and read by the widget.
+/// The large NOOP widget's layout choice (12.2.4), set in More › Widget and read by the widget.
 ///
 /// Stored in the shared App Group next to `WidgetSnapshot`, so the extension sees the same choice the
 /// app saved. Plain Foundation so it compiles into both the app and the widget extension.
