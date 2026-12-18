@@ -27,6 +27,7 @@ enum AppChangelog {
                 "**Coach page.** More → App → Coach now holds every Coach setting in one place: on or off, provider, model, what it may read, its instructions and the morning brief.",
                 "**Connected apps.** Switches for Google Calendar, Apple Calendar and Apple Health. With a calendar on, changes to your training plan show up there by themselves. Google needs a one-time setup first.",
                 "**Widget has its own row.** The widget picker moved out of Settings to More → App → Widget.",
+                "**Faster journal.** The journal opens right away and answers register the moment you tap. The rankings catch up in the background. Typed numbers save as you type.",
                 "**What's New is back.** This page skipped the last three updates. It shows after every update again.",
             ]
         ),
@@ -2608,6 +2609,6 @@ enum AppChangelog {
         Expectation(
             icon: "lock.shield",
             title: String(localized: "Everything stays on your device"),
-            body: String(localized: "No account, no cloud, no sync. NOOP talks only to your strap and keeps everything local. Your data is yours alone.")),
+            body: String(localized: "No NOOP account and no NOOP cloud. Your data stays on this device unless you turn on something that sends it out, like Coach, a connected calendar or iCloud backups.")),
     ]
 }

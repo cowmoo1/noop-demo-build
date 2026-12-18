@@ -60,6 +60,20 @@ final class GoogleCalendarSyncTests: XCTestCase {
         XCTAssertNotEqual(GoogleCalendarAPI.fingerprint(s), GoogleCalendarAPI.fingerprint(done))
     }
 
+    func testErrorMessageIsReadable() {
+        XCTAssertEqual(GoogleCalendarAPI.errorMessage(#"{"error":{"code":403,"message":"Calendar API is off"}}"#), "Calendar API is off")
+        XCTAssertEqual(GoogleCalendarAPI.errorMessage(#"{"error":"invalid_grant","error_description":"Token expired"}"#), "Token expired")
+        XCTAssertEqual(GoogleCalendarAPI.errorMessage("oops"), "oops")
+    }
+
+    func testOnlyAMissingCalendarIsReplaced() {
+        XCTAssertTrue(GoogleCalendarAPI.calendarIsGone(code: 404, body: ""))
+        XCTAssertTrue(GoogleCalendarAPI.calendarIsGone(code: 403, body: #"{"reason":"forbidden"}"#))
+        XCTAssertFalse(GoogleCalendarAPI.calendarIsGone(code: 403, body: #"{"reason":"rateLimitExceeded"}"#))
+        XCTAssertFalse(GoogleCalendarAPI.calendarIsGone(code: 403, body: #"{"reason":"accessNotConfigured"}"#))
+        XCTAssertFalse(GoogleCalendarAPI.calendarIsGone(code: 500, body: ""))
+    }
+
     func testEmailFromIDToken() {
         let payload = GoogleCalendarAPI.base64URL(Data(#"{"email":"a@b.com","sub":"1"}"#.utf8))
         XCTAssertEqual(GoogleCalendarAPI.emailFromIDToken("h.\(payload).sig"), "a@b.com")

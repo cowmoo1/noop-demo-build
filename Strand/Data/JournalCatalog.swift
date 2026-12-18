@@ -1,4 +1,5 @@
 import Foundation
+import WhoopStore
 
 /// The user's custom journal questions plus the starter behaviour catalog. Question strings are
 /// opaque exact-match labels to BehaviorInsights, so imported question strings (merged in at load
@@ -355,5 +356,33 @@ struct JournalCatalogItem: Equatable, Codable, Identifiable {
         self.sortIndex = sortIndex
         self.hidden = hidden
         self.custom = custom
+    }
+}
+
+/// One answer given on the logging card. No answer (nil) clears the question for that day.
+enum JournalAnswer: Equatable {
+    case yesNo(Bool)
+    case number(Double)
+}
+
+/// The journal as the Insights ranking reads it: per question, the days answered yes, the days answered
+/// no, and any numeric values. Imported and native rows are united with the native row winning a
+/// (day, question) collision, the same rule as `Repository.mergeJournal`.
+struct JournalMaps: Sendable, Equatable {
+    var behaviours: [String: Set<String>] = [:]
+    var controls: [String: Set<String>] = [:]
+    var numeric: [String: [String: Double]] = [:]
+
+    init(imported: [JournalEntry], native: [JournalEntry]) {
+        var byQuestion: [String: [String: (yes: Bool, value: Double?)]] = [:]
+        for e in imported { byQuestion[e.question, default: [:]][e.day] = (e.answeredYes, e.numericValue) }
+        for e in native { byQuestion[e.question, default: [:]][e.day] = (e.answeredYes, e.numericValue) }
+        for (question, days) in byQuestion {
+            for (day, answer) in days {
+                if answer.yes { behaviours[question, default: []].insert(day) }
+                else { controls[question, default: []].insert(day) }
+                if let v = answer.value { numeric[question, default: [:]][day] = v }
+            }
+        }
     }
 }

@@ -2695,6 +2695,35 @@ final class Repository: ObservableObject {
         return rows
     }
 
+    /// The imported question strings alone, for the logging card's first paint.
+    func importedJournalQuestions() async -> [String] {
+        guard let store = await ensureStore() else { return [] }
+        var seen = Set<String>()
+        var out: [String] = []
+        for id in importedReadIds {
+            for q in (try? await store.journalQuestions(deviceId: id)) ?? [] where seen.insert(q).inserted {
+                out.append(q)
+            }
+        }
+        return out
+    }
+
+    /// The whole journal folded into the maps the Insights ranking reads, built off the main actor: a
+    /// WHOOP import can hold tens of thousands of answers.
+    func journalMaps(days: Int = 4000) async -> JournalMaps {
+        guard let store = await ensureStore() else { return JournalMaps(imported: [], native: []) }
+        let now = Date()
+        let from = Self.dayString(now.addingTimeInterval(-Double(days) * 86_400))
+        let to = Self.dayString(now.addingTimeInterval(86_400))
+        var rows: [JournalEntry] = []
+        for id in importedReadIds { rows += (try? await store.journalEntries(deviceId: id, from: from, to: to)) ?? [] }
+        let imported = rows
+        let native = (try? await store.journalEntries(deviceId: Self.journalDeviceId, from: from, to: to)) ?? []
+        return await Task.detached(priority: .userInitiated) {
+            JournalMaps(imported: imported, native: native)
+        }.value
+    }
+
     /// One day's native answers (question → answeredYes) for the logging card's chip state. A
     /// targeted read , the merged list carries no deviceId, so it can't distinguish native rows.
     func nativeJournalAnswers(day: String) async -> [String: Bool] {
@@ -2781,7 +2810,10 @@ final class Repository: ObservableObject {
     /// dismissible and exportable; new scoring passes neither create nor reconcile them (#2187).
     /// Dismissed spans are still filtered HERE so every consumer (Workouts, Today, Coach) preserves the
     /// user's prior "not a workout" decisions and the confirmation card cannot resurrect those windows.
-    func workoutRows(days: Int = 4000) async -> [WorkoutRow] {
+    ///
+    /// `reconcileHr: false` skips recomputing Avg/Max HR and Effort from the raw strap trace (up to 300
+    /// windows of 1 Hz samples). It returns the same sessions, for callers that only need sport and time.
+    func workoutRows(days: Int = 4000, reconcileHr: Bool = true) async -> [WorkoutRow] {
         guard let store = await ensureStore() else { return [] }
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
@@ -2816,6 +2848,7 @@ final class Repository: ObservableObject {
             deduped = WorkoutSource.dedupCrossSource(filtered)
         }
         let visible = deduped.sorted { $0.startTs > $1.startTs }
+        guard reconcileHr else { return visible }
         return await reconcileWorkoutHrWithTrace(visible, store: store)
     }
 

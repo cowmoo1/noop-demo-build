@@ -241,6 +241,17 @@ extension WhoopStore {
         }
     }
 
+    /// Distinct question strings one source ever logged, in first-logged order (earliest day, then
+    /// question): the order a walk over `journalEntries` meets them in, without reading every row out.
+    public func journalQuestions(deviceId: String) async throws -> [String] {
+        try syncRead { db in
+            try String.fetchAll(db, sql: """
+                SELECT question FROM journal WHERE deviceId = ?
+                GROUP BY question ORDER BY MIN(day) ASC, question ASC
+                """, arguments: [deviceId])
+        }
+    }
+
     /// Workouts overlapping [from, to] (by startTs), oldest first.
     public func workouts(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [WorkoutRow] {
         try syncRead { db in

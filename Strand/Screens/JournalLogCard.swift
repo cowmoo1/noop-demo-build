@@ -14,7 +14,6 @@ import StrandDesign
 /// converted / reordered in edit mode. The stored KEY (`canonical`) never changes on a rename, so all
 /// history, logged and imported, stays joined under the original question.
 struct JournalLogCard: View {
-    @EnvironmentObject var repo: Repository
     /// The journal catalog is single-user state owned here (UserDefaults-backed), so hosting the card
     /// needs no app-level injection.
     @StateObject private var catalog = JournalCatalogStore()
@@ -27,16 +26,21 @@ struct JournalLogCard: View {
     /// question → numeric value for the selected day, native rows only (drives the numeric fields).
     let numericAnswers: [String: Double]
     @Binding var dayOffset: Int            // -1 = tomorrow, 0 = today, 1 = yesterday
-    let onChanged: () -> Void              // parent re-runs load() after a write
+    /// One answer changed (nil clears it). The parent shows it at once and saves it in the background,
+    /// so a tap never waits for the database or the Insights ranking.
+    let onAnswer: (_ question: String, _ answer: JournalAnswer?) -> Void
+    let onDayChanged: () -> Void           // parent reads the newly selected day's answers
 
     init(importedQuestions: [String], answers: [String: Bool],
          numericAnswers: [String: Double] = [:], dayOffset: Binding<Int>,
-         onChanged: @escaping () -> Void) {
+         onAnswer: @escaping (_ question: String, _ answer: JournalAnswer?) -> Void,
+         onDayChanged: @escaping () -> Void) {
         self.importedQuestions = importedQuestions
         self.answers = answers
         self.numericAnswers = numericAnswers
         self._dayOffset = dayOffset
-        self.onChanged = onChanged
+        self.onAnswer = onAnswer
+        self.onDayChanged = onDayChanged
     }
 
     @State private var customDraft = ""
@@ -50,21 +54,17 @@ struct JournalLogCard: View {
     @State private var renaming: JournalCatalogItem?
     @State private var renameDraft = ""
 
-    private var dayKey: String {
-        Repository.localDayKey(
-            Calendar.current.date(byAdding: .day, value: -dayOffset, to: Date()) ?? Date())
-    }
-
     /// The resolved, grouped catalog for the current imported set. Hidden items included only while
     /// editing (so they can be restored in place).
     private var resolved: [JournalCatalogItem] {
         catalog.resolvedItems(imported: importedQuestions, includeHidden: editing)
     }
 
-    /// Items grouped by their group, each group ordered by sortIndex then display.
-    private func items(in group: JournalGroup) -> [JournalCatalogItem] {
-        resolved.filter { $0.group == group }
-            .sorted { ($0.sortIndex, $0.display) < ($1.sortIndex, $1.display) }
+    /// The catalog by group, each group ordered by sortIndex then display. Resolved once per render:
+    /// doing it per group normalised every question string six times over on each tap.
+    private var itemsByGroup: [JournalGroup: [JournalCatalogItem]] {
+        Dictionary(grouping: resolved, by: \.group)
+            .mapValues { $0.sorted { ($0.sortIndex, $0.display) < ($1.sortIndex, $1.display) } }
     }
 
     private var collapsedGroups: Set<String> {
@@ -78,6 +78,7 @@ struct JournalLogCard: View {
     }
 
     var body: some View {
+        let groups = itemsByGroup
         VStack(alignment: .leading, spacing: NoopMetrics.gap) {
             HStack(alignment: .center) {
                 SectionHeader("Journal", overline: "Log")
@@ -122,7 +123,7 @@ struct JournalLogCard: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     ForEach(JournalGroup.displayOrder, id: \.self) { group in
-                        groupBlock(group)
+                        groupBlock(group, groups[group] ?? [])
                     }
 
                     Divider().overlay(StrandPalette.hairline)
@@ -135,8 +136,7 @@ struct JournalLogCard: View {
 
     // MARK: - Group block
 
-    @ViewBuilder private func groupBlock(_ group: JournalGroup) -> some View {
-        let groupItems = items(in: group)
+    @ViewBuilder private func groupBlock(_ group: JournalGroup, _ groupItems: [JournalCatalogItem]) -> some View {
         // Empty groups hidden outside edit mode; in edit mode all six show so items can be moved in.
         if !groupItems.isEmpty || editing {
             let collapsed = collapsedGroups.contains(group.rawValue)
@@ -204,7 +204,7 @@ struct JournalLogCard: View {
             stepperButton("plus", q: item.canonical, current: current)
             if current != nil {
                 Button {
-                    Task { await repo.clearJournalAnswer(day: dayKey, question: item.canonical); onChanged() }
+                    onAnswer(item.canonical, nil)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(StrandFont.footnote)
@@ -231,10 +231,7 @@ struct JournalLogCard: View {
     }
 
     private func commitNumeric(_ q: String, value: Double) {
-        Task {
-            await repo.saveJournalNumeric(day: dayKey, question: q, value: value)
-            onChanged()
-        }
+        onAnswer(q, .number(value))
     }
 
     // MARK: - Edit-mode controls
@@ -350,7 +347,7 @@ struct JournalLogCard: View {
     private func dayPill(_ label: LocalizedStringKey, offset: Int) -> some View {
         pillButton(label, selected: dayOffset == offset) {
             dayOffset = offset
-            onChanged()   // reload the selected day's answers
+            onDayChanged()
         }
     }
 
@@ -373,16 +370,9 @@ struct JournalLogCard: View {
     private func answerPill(_ label: LocalizedStringKey, q: String, value: Bool) -> some View {
         let selected = answers[q] == value
         return pillButton(label, selected: selected) {
-            Task {
-                // Tri-state: re-tapping the filled chip clears the answer (natural-key delete,
-                // scoped to "noop-journal", imported rows can never be removed this way).
-                if selected {
-                    await repo.clearJournalAnswer(day: dayKey, question: q)
-                } else {
-                    await repo.saveJournalAnswer(day: dayKey, question: q, answeredYes: value)
-                }
-                onChanged()
-            }
+            // Tri-state: re-tapping the filled chip clears the answer (natural-key delete,
+            // scoped to "noop-journal", imported rows can never be removed this way).
+            onAnswer(q, selected ? nil : .yesNo(value))
         }
     }
 
@@ -403,31 +393,36 @@ struct JournalLogCard: View {
     }
 }
 
-/// A compact numeric log field: shows the current value or a ghost placeholder, commits a Double on
-/// return / focus-out. Kept small so the numeric row reads like the yes/no pills.
+/// A compact numeric log field: shows the current value or a ghost placeholder, commits a Double as it is
+/// typed (the iPhone's decimal pad has no return key, so waiting for one lost the number). Kept small so the numeric row reads like the yes/no pills.
 private struct NumericLogField: View {
     let value: Double?
     let placeholder: String
     let onCommit: (Double) -> Void
 
     @State private var text = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         TextField(placeholder, text: $text)
+            .focused($focused)
             .textFieldStyle(.roundedBorder)
             .multilineTextAlignment(.center)
             .font(StrandFont.number(15))
             .onAppear { text = value.map(Self.format) ?? "" }
-            .onChangeCompat(of: value) { v in text = v.map(Self.format) ?? "" }
+            // Leave the text alone while it already says this value, so "1." isn't rewritten mid-typing.
+            .onChangeCompat(of: value) { v in if v == nil || parsed != v { text = v.map(Self.format) ?? "" } }
+            .onChangeCompat(of: text) { _ in if focused { commit() } }
             .onSubmit { commit() }
         #if os(iOS)
             .keyboardType(.decimalPad)
         #endif
     }
 
+    private var parsed: Double? { Double(text.replacingOccurrences(of: ",", with: ".")) }
+
     private func commit() {
-        let cleaned = text.replacingOccurrences(of: ",", with: ".")
-        if let v = Double(cleaned) { onCommit(v) }
+        if let v = parsed, v.isFinite, v >= 0, v != value { onCommit(v) }
     }
 
     private static func format(_ v: Double) -> String {

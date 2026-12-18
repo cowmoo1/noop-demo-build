@@ -172,6 +172,24 @@ enum GoogleCalendarAPI {
         return obj["email"] as? String
     }
 
+    /// The readable part of a Google error reply (Calendar's `error.message`, sign-in's
+    /// `error_description`), or the start of the raw reply.
+    static func errorMessage(_ body: String) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
+            if let e = obj["error"] as? [String: Any], let m = e["message"] as? String { return String(m.prefix(200)) }
+            if let m = (obj["error_description"] ?? obj["error"]) as? String { return String(m.prefix(200)) }
+        }
+        return String(body.prefix(160))
+    }
+
+    /// Whether the reply to "is my calendar still there?" means it is not: deleted, or out of reach of
+    /// this sign-in. A 403 that is about limits or setup is a real error, not a missing calendar.
+    static func calendarIsGone(code: Int, body: String) -> Bool {
+        if code == 404 || code == 410 { return true }
+        guard code == 403 else { return false }
+        return !["limit", "quota", "accessnotconfigured", "insufficient"].contains { body.lowercased().contains($0) }
+    }
+
     /// A freeBusy reply → `[day: ["09:00–10:30", …]]` in `timeZone`, blocks that cross midnight split.
     static func busyByDay(_ data: Data, calendarId: String = "primary", timeZone: TimeZone) -> [String: [String]] {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -269,7 +287,7 @@ enum GoogleSyncError: LocalizedError {
         case .notSetUp: return "Google sign-in isn't set up in this build yet. Paste the Google client ID below."
         case .cancelled: return "Sign-in cancelled."
         case .signIn(let m): return "Google sign-in failed: \(m)"
-        case .http(let code, let body): return "Google said \(code): \(body.prefix(160))"
+        case .http(let code, let body): return "Google said \(code): \(GoogleCalendarAPI.errorMessage(body))"
         case .notSignedIn: return "Not signed in to Google."
         }
     }
@@ -287,6 +305,8 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
     static let calendarIdKey = "google.calendarId"
     /// JSON `[eventId: fingerprint]` of what is in Google right now.
     static let pushedKey = "google.pushed"
+    /// The account `calendarIdKey` and `pushedKey` belong to.
+    static let accountKey = "google.account"
     /// Shared with the iOS NOOP calendar card: may the Coach see busy TIMES (never titles)?
     static let shareBusyKey = "coach.shareBusyTimes"
 
@@ -300,6 +320,8 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
     private let http: URLSession
     private var planWatch: AnyCancellable?
     private var pendingSync: Task<Void, Never>?
+    /// The plan changed while a sync was running: go round once more when it ends.
+    private var syncAgain = false
     private var webSession: ASWebAuthenticationSession?
 
     init(defaults: UserDefaults = .standard, session: URLSession = .shared) {
@@ -326,8 +348,17 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
         if enabled { scheduleSync(plan) }
     }
 
+    /// App on screen: follow the plan from now on, and catch up on anything an earlier sync could not send
+    /// (no signal, or the app was closed first).
+    func appBecameActive() {
+        guard enabled else { return }
+        if planWatch == nil { startWatching(); return }
+        if let t = lastSynced, Date().timeIntervalSince(t) < 15 * 60 { return }
+        scheduleSync()
+    }
+
+    /// Never cancels a running sync: `syncNow` notes the request and goes round again.
     func scheduleSync(_ plan: WorkoutPlanStore = .shared) {
-        pendingSync?.cancel()
         pendingSync = Task { [weak self] in await self?.syncNow(plan) }
     }
 
@@ -335,12 +366,22 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
 
     /// The switch was turned on: sign in, make the calendar, send the whole plan.
     func turnOn(plan: WorkoutPlanStore = .shared) async {
-        guard !busy else { return }
+        guard !busy else {
+            lastMessage = "Still finishing the last sync. Try again in a moment."
+            return
+        }
         busy = true
         defer { busy = false }
+        lastMessage = nil
         do {
             if GoogleTokenStore.load() == nil { try await signIn() }
-            _ = try await ensureCalendar()
+            do {
+                _ = try await ensureCalendar()
+            } catch GoogleSyncError.notSignedIn {
+                // A saved sign-in that Google no longer accepts: ask again rather than fail.
+                try await signIn()
+                _ = try await ensureCalendar()
+            }
             enabled = true
             d.set(true, forKey: Self.enabledKey)
             busy = false
@@ -350,19 +391,22 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
             lastMessage = GoogleSyncError.cancelled.errorDescription
             setOff()
         } catch {
+            // Calendar access refused (for one, its box left unticked on Google's page): forget this
+            // sign-in so the next try shows that page again.
+            if case GoogleSyncError.http(let code, _) = error, code == 401 || code == 403 { GoogleTokenStore.clear() }
             lastMessage = error.localizedDescription
             setOff()
         }
     }
 
     /// The switch was turned off: stop syncing, revoke access, forget the tokens. Events stay in Google.
+    /// Which calendar it was and what is in it is kept, so turning sync back on carries on in the same
+    /// calendar instead of making a second one.
     func turnOff() async {
         let token = GoogleTokenStore.load()
         setOff()
         GoogleTokenStore.clear()
         email = nil
-        d.removeObject(forKey: Self.pushedKey)
-        d.removeObject(forKey: Self.calendarIdKey)
         if let t = token?.refreshToken ?? token?.accessToken,
            var req = URL(string: GoogleCalendarAPI.revokeEndpoint).map({ URLRequest(url: $0) }) {
             req.httpMethod = "POST"
@@ -420,6 +464,12 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
             throw GoogleSyncError.signIn("couldn't store the sign-in")
         }
         email = tokens.email
+        if d.string(forKey: Self.accountKey) != tokens.email {
+            // Another account: its calendar is another calendar.
+            d.removeObject(forKey: Self.calendarIdKey)
+            d.removeObject(forKey: Self.pushedKey)
+            d.set(tokens.email, forKey: Self.accountKey)
+        }
     }
 
     private func tokenRequest(_ fields: [(String, String)]) async throws -> Data {
@@ -435,14 +485,26 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
         return data
     }
 
-    private func accessToken() async throws -> String {
+    private func accessToken(forceRefresh: Bool = false) async throws -> String {
         guard var tokens = GoogleTokenStore.load() else { throw GoogleSyncError.notSignedIn }
-        if !tokens.isExpired { return tokens.accessToken }
-        guard let refresh = tokens.refreshToken else { throw GoogleSyncError.notSignedIn }
-        let data = try await tokenRequest([
-            ("client_id", GoogleCalendarAPI.clientID(defaults: d)),
-            ("refresh_token", refresh), ("grant_type", "refresh_token"),
-        ])
+        if !tokens.isExpired && !forceRefresh { return tokens.accessToken }
+        guard let refresh = tokens.refreshToken else {
+            GoogleTokenStore.clear()
+            throw GoogleSyncError.notSignedIn
+        }
+        let data: Data
+        do {
+            data = try await tokenRequest([
+                ("client_id", GoogleCalendarAPI.clientID(defaults: d)),
+                ("refresh_token", refresh), ("grant_type", "refresh_token"),
+            ])
+        } catch GoogleSyncError.http(let code, let body) where body.contains("invalid_grant") || code == 401 {
+            // Expired or revoked. Kept, it would make the switch skip sign-in and fail every time.
+            GoogleTokenStore.clear()
+            throw GoogleSyncError.notSignedIn
+        }
+        // Switched off while waiting: don't write the sign-in back.
+        guard GoogleTokenStore.load() != nil else { throw GoogleSyncError.notSignedIn }
         guard let fresh = GoogleTokens.parse(data, keepingRefresh: refresh) else { throw GoogleSyncError.notSignedIn }
         tokens = GoogleTokens(accessToken: fresh.accessToken, refreshToken: fresh.refreshToken,
                               expiresAt: fresh.expiresAt, email: fresh.email ?? tokens.email)
@@ -464,10 +526,12 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
     // MARK: Calendar API
 
     private func api(_ method: String, _ path: String, json: [String: Any]? = nil,
-                     okCodes: Set<Int> = []) async throws -> (Int, Data) {
-        let token = try await accessToken()
+                     okCodes: Set<Int> = [], timeout: TimeInterval = 30,
+                     retried: Bool = false) async throws -> (Int, Data) {
+        let token = try await accessToken(forceRefresh: retried)
         var req = URLRequest(url: URL(string: GoogleCalendarAPI.calendarBase + path)!)
         req.httpMethod = method
+        req.timeoutInterval = timeout
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let json {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -475,6 +539,9 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
         }
         let (data, resp) = try await http.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 && !retried {
+            return try await api(method, path, json: json, okCodes: okCodes, timeout: timeout, retried: true)
+        }
         guard (200..<300).contains(code) || okCodes.contains(code) else {
             throw GoogleSyncError.http(code, String(data: data, encoding: .utf8) ?? "")
         }
@@ -484,8 +551,10 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
     /// The NOOP Training calendar's id, made in the signed-in account if it isn't there yet.
     private func ensureCalendar() async throws -> String {
         if let id = d.string(forKey: Self.calendarIdKey), !id.isEmpty {
-            let (code, _) = try await api("GET", "/calendars/\(Self.pathEscape(id))", okCodes: [404, 410])
+            let (code, data) = try await api("GET", "/calendars/\(Self.pathEscape(id))", okCodes: [403, 404, 410])
             if code < 300 { return id }
+            let body = String(data: data, encoding: .utf8) ?? ""
+            guard GoogleCalendarAPI.calendarIsGone(code: code, body: body) else { throw GoogleSyncError.http(code, body) }
             d.removeObject(forKey: Self.pushedKey)
         }
         let (_, data) = try await api("POST", "/calendars", json: [
@@ -518,9 +587,17 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
     /// Bring the NOOP Training calendar in line with the plan: sessions from 14 days ago onward are
     /// written when new or changed, and events whose session was deleted are removed.
     func syncNow(_ plan: WorkoutPlanStore = .shared) async {
-        guard enabled, !busy else { return }
+        guard enabled else { return }
+        if busy { syncAgain = true; return }
         busy = true
         defer { busy = false }
+        repeat {
+            syncAgain = false
+            await syncOnce(plan)
+        } while syncAgain && enabled
+    }
+
+    private func syncOnce(_ plan: WorkoutPlanStore) async {
         do {
             let calId = Self.pathEscape(try await ensureCalendar())
             let today = Repository.dayString(Date())
@@ -532,7 +609,7 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
             let wantedIds = Set(wanted.map { GoogleCalendarAPI.eventID(for: $0.id) })
             var written = 0, removed = 0
             for s in wanted {
-                if Task.isCancelled { break }
+                guard enabled else { return }
                 let eid = GoogleCalendarAPI.eventID(for: s.id)
                 let fp = GoogleCalendarAPI.fingerprint(s)
                 if sent[eid] == fp { continue }
@@ -541,19 +618,23 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
                 if code == 404 {
                     _ = try await api("POST", "/calendars/\(calId)/events", json: body)
                 }
+                // Noted one by one: if a later one fails, this one is still known to be in Google, so
+                // deleting it from the plan removes it there too.
                 sent[eid] = fp
+                pushed = sent
                 written += 1
             }
             // Only sessions this phone wrote and that are now gone from the plan entirely are deleted;
             // an old session that merely aged out of the 14-day window stays in Google.
             let planIds = Set(plan.sessions.map { GoogleCalendarAPI.eventID(for: $0.id) })
-            for eid in sent.keys where !wantedIds.contains(eid) {
+            for eid in Array(sent.keys) where !wantedIds.contains(eid) {
                 if planIds.contains(eid) { continue }
+                guard enabled else { return }
                 _ = try await api("DELETE", "/calendars/\(calId)/events/\(eid)", okCodes: [404, 410])
                 sent.removeValue(forKey: eid)
+                pushed = sent
                 removed += 1
             }
-            pushed = sent
             lastSynced = Date()
             if written + removed > 0 {
                 var parts: [String] = []
@@ -562,9 +643,11 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
                 lastMessage = "Google Calendar: " + parts.joined(separator: ", ") + "."
             }
         } catch GoogleSyncError.notSignedIn {
-            lastMessage = "Google sign-in expired. Turn sync off and on again to sign back in."
+            guard enabled else { return }
+            lastMessage = "Google sign-in expired. Turn the switch on again to sign back in."
             setOff()
         } catch {
+            guard enabled else { return }
             lastMessage = error.localizedDescription
         }
     }
@@ -578,7 +661,7 @@ final class GoogleCalendarSync: NSObject, ObservableObject, ASWebAuthenticationP
             let (_, data) = try await api("POST", "/freeBusy", json: [
                 "timeMin": iso.string(from: start), "timeMax": iso.string(from: end),
                 "timeZone": TimeZone.current.identifier, "items": [["id": "primary"]],
-            ])
+            ], timeout: 8)
             let byDay = GoogleCalendarAPI.busyByDay(data, timeZone: .current)
             guard !byDay.isEmpty else { return "CALENDAR (Google): no busy times in the next 14 days." }
             let lines = byDay.keys.sorted().map { "  \($0): busy \(byDay[$0]!.joined(separator: ", "))" }

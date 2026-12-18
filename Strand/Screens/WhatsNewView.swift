@@ -22,11 +22,12 @@ struct WhatsNewView: View {
                 // alignment + sectionGap spacing) builds the off-screen release cards on demand instead
                 // of constructing the entire history up-front each time the sheet opens.
                 LazyVStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
-                    expectationsCard
                     ForEach(Array(AppChangelog.releases.enumerated()), id: \.element.id) { index, release in
                         // The newest release is the headline — give it the brand-green wash; the
                         // rest stay frosted-neutral so the latest stands out at a glance.
                         releaseCard(release, isLatest: index == 0)
+                        // Under the newest release: the news is what this sheet opens for.
+                        if index == 0 { expectationsCard }
                     }
                 }
                 .padding(20)
@@ -103,6 +104,12 @@ struct WhatsNewView: View {
         }
     }
 
+    /// The notes mark their lead-in with `**bold**`; a plain `Text(String)` prints the asterisks.
+    static func styled(_ item: String) -> AttributedString {
+        (try? AttributedString(markdown: item, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(item)
+    }
+
     private func releaseCard(_ release: AppChangelog.Release, isLatest: Bool = false) -> some View {
         NoopCard(tint: isLatest ? StrandPalette.accent : nil) {
             VStack(alignment: .leading, spacing: 10) {
@@ -118,7 +125,7 @@ struct WhatsNewView: View {
                     HStack(alignment: .top, spacing: 8) {
                         Circle().fill(StrandPalette.accent).frame(width: 5, height: 5)
                             .padding(.top, 7)
-                        Text(item).font(StrandFont.subhead)
+                        Text(Self.styled(item)).font(StrandFont.subhead)
                             .foregroundStyle(StrandPalette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }

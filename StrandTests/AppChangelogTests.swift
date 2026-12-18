@@ -9,6 +9,12 @@ final class AppChangelogTests: XCTestCase {
         XCTAssertEqual(AppChangelog.currentVersion, bundle, "Add a What's New entry for this version.")
     }
 
+    func testReleaseNotesShowBoldNotAsterisks() {
+        for item in AppChangelog.releases.prefix(5).flatMap(\.items) {
+            XCTAssertFalse(String(WhatsNewView.styled(item).characters).contains("**"), item)
+        }
+    }
+
     func testNewestReleaseIsTheCurrentVersion() {
         XCTAssertEqual(AppChangelog.releases.first?.version, AppChangelog.currentVersion)
         XCTAssertEqual(AppChangelog.releases.first?.items.isEmpty, false)

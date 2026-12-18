@@ -135,11 +135,11 @@ struct CoachScheduleView: View {
                 HStack(spacing: 3) {
                     if !planned.isEmpty {
                         Circle()
-                            .fill(planned.allSatisfy(\.done) ? StrandPalette.textTertiary : StrandPalette.accent)
+                            .fill(selected ? StrandPalette.goldDeepText : planned.allSatisfy(\.done) ? StrandPalette.textTertiary : StrandPalette.accent)
                             .frame(width: 5, height: 5)
                     }
                     if hasRecorded {
-                        Circle().fill(StrandPalette.chargeColor).frame(width: 5, height: 5)
+                        Circle().fill(selected ? StrandPalette.goldDeepText : StrandPalette.chargeColor).frame(width: 5, height: 5)
                     }
                 }
                 .frame(height: 5)

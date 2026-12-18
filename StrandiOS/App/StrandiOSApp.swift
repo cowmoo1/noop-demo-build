@@ -358,6 +358,9 @@ struct StrandiOSApp: App {
             if phase == .active {
                 CoachBriefScheduler.activateIfEnabled { await model.coach.generateBrief() }
                 model.drainPendingIntents(router: router)
+                // Calendar sync follows the plan from launch, not from the first visit to a Coach page.
+                GoogleCalendarSync.shared.appBecameActive()
+                NoopCalendarSync.shared.startWatching(.shared)
                 // iOS starts a Lift Log banner only for an app on screen, so a banner lost while NOOP was in
                 // the background comes back now, whether or not the strap is sending anything.
                 pushLiftActivity()

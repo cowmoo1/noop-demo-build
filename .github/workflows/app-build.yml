@@ -165,6 +165,7 @@ jobs:
           shot 5-widget --demo-screen widget
           shot 6-calendar --demo-screen coachcalendar
           shot 7-whatsnew --demo-screen whatsnew
+          shot 8-journal --demo-screen insights
 
       - name: Upload screenshots
         if: matrix.scheme == 'NOOPiOS' && inputs.screenshots

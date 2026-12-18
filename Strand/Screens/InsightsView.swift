@@ -166,7 +166,18 @@ struct InsightsView: View {
     /// so "caffeine mg" / "alcohol units" can rank as a numeric outcome in Insights. Empty for a
     /// yes/no-only journal.
     @State private var numericJournalByKey: [String: [String: Double]] = [:]
+    /// The logging card's own inputs are in: the screen can paint.
     @State private var loaded = false
+    /// The slower analysis (rankings, activity cost, relationships) is in too.
+    @State private var analysisLoaded = false
+    /// Bumped per load, so a load overtaken by a newer one drops its results.
+    @State private var loadGeneration = 0
+    /// Bumped per answer, so a read that raced a tap is read again instead of undoing the tap.
+    @State private var journalEdits = 0
+    /// The last queued journal save; each save waits for the one before it.
+    @State private var journalWrite: Task<Void, Never>?
+    /// The pending re-rank, pushed back by every further tap.
+    @State private var journalRefresh: Task<Void, Never>?
 
     // MARK: Memoized derived state
     //
@@ -221,7 +232,8 @@ struct InsightsView: View {
             if !loaded {
                 ComingSoon(what: "Reading your journal and outcomes…")
             } else {
-                VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                // Lazy: the effect cards below the fold are built when scrolled to, not on every open.
+                LazyVStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
                     // v5: a single row into the "What moves you" hub, the lag-aware ranked-effect feed
                     // + alcohol/caffeine dose-response. Reachable as its own destination too; this is the
                     // honest in-Insights entry point.
@@ -231,7 +243,8 @@ struct InsightsView: View {
                                    answers: dayAnswers,
                                    numericAnswers: dayNumeric,
                                    dayOffset: $journalDayOffset,
-                                   onChanged: { Task { await load() } })
+                                   onAnswer: { answerJournal($0, $1) },
+                                   onDayChanged: { Task { await loadDay() } })
                     // Mind, daily mood check-in + mood↔body correlations.
                     // Self-contained (owns its own load/state); sits with the
                     // journal card so the two daily-logging surfaces read as one
@@ -241,20 +254,32 @@ struct InsightsView: View {
                     // Self-contained (owns its own UserDefaults-backed store); sits in the same
                     // "log today" block. Opt-in: shows nothing until the user logs an intake.
                     CaffeineLogCard()
-                    experimentSection
-                    if behaviours.isEmpty {
-                        // No journal yet, explain, without dead-ending on a paid export.
-                        NoopCard {
-                            Text("Log behaviours above. After a few days of answers, NOOP ranks how each one moves your charge, HRV and rest. Importing a WHOOP export (which includes its journal) backfills history instantly.")
-                                .font(StrandFont.subhead)
-                                .foregroundStyle(StrandPalette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    if analysisLoaded {
+                        experimentSection
+                        if behaviours.isEmpty {
+                            // No journal yet, explain, without dead-ending on a paid export.
+                            NoopCard {
+                                Text("Log behaviours above. After a few days of answers, NOOP ranks how each one moves your charge, HRV and rest. Importing a WHOOP export (which includes its journal) backfills history instantly.")
+                                    .font(StrandFont.subhead)
+                                    .foregroundStyle(StrandPalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            behaviourSection
                         }
+                        activityCostSection
+                        relationshipsSection
                     } else {
-                        behaviourSection
+                        NoopCard {
+                            HStack(spacing: NoopMetrics.space2) {
+                                ProgressView().controlSize(.small)
+                                Text("Working out what moves your scores…")
+                                    .font(StrandFont.subhead)
+                                    .foregroundStyle(StrandPalette.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    activityCostSection
-                    relationshipsSection
                 }
             }
         }
@@ -276,7 +301,7 @@ struct InsightsView: View {
             if let day = router.pendingJournalDayOffset {
                 journalDayOffset = day
                 router.pendingJournalDayOffset = nil
-                Task { await load() }
+                Task { await loadDay() }
             }
         }
         .onChangeCompat(of: scenePhase) { phase in
@@ -337,51 +362,41 @@ struct InsightsView: View {
     /// remount cache, when `allowCache` is set and the live data state is unchanged
     /// (`repo.insightsLoadedSeq == repo.refreshSeq` AND the same dayKey) we RESTORE the prior snapshot from
     /// the long-lived `repo` instead of re-querying. `allowCache` is true ONLY on the `.task(id:)`-driven
-    /// path (a re-mount / data-refresh / day-rollover); the direct write-then-reload sites (journal toggle,
-    /// experiment mark) leave it false so a change that doesn't bump `refreshSeq` always re-reads.
+    /// path (a re-mount / data-refresh / day-rollover).
+    ///
+    /// Two stages: the logging card's few rows first, so the journal is usable straight away, then the
+    /// history-wide analysis. A journal tap runs neither; see `answerJournal`.
     private func load(allowCache: Bool = false) async {
-        // #833: same-state re-mount → restore from the repo-level cache (no store queries). The dayKey guard
+        loadGeneration += 1
+        let generation = loadGeneration
+        // Stamped before the reads: a refresh landing mid-load must not mark these older rows as current.
+        let seq = repo.refreshSeq
+        let dayKey = currentDayKey
+
+        // #833: same-state re-mount → restore from the repo-level cache (no analysis). The dayKey guard
         // mirrors the `.task(id:)` key so a day-rollover still re-loads even at an unchanged seq.
         if allowCache,
-           repo.insightsLoadedSeq == repo.refreshSeq,
-           repo.insightsLoadedDayKey == currentDayKey,
-           let cached = repo.insightsCache,
-           cached.journalDayOffset == journalDayOffset {
+           repo.insightsLoadedSeq == seq,
+           repo.insightsLoadedDayKey == dayKey,
+           let cached = repo.insightsCache {
             restoreFromCache(cached)
+            if cached.journalDayOffset != journalDayOffset { await loadDay() }
             return
         }
 
-        // Journal → behaviours map (only "yes" answers count as the behaviour occurring).
-        // journalEntries() is the imported ∪ native union (native wins per day+question). A numeric
-        // log writes answeredYes=true too (#322), so a numeric item lands in the with/without split
-        // here unchanged, on top of the numeric series read below.
-        let entries = await repo.journalEntries()
-        // Yes days and NO days, kept apart. A day with no journal row for the question lands in
-        // neither, so an unanswered day is never counted as a No (BehaviorInsights.effect).
-        var byBehaviour: [String: Set<String>] = [:]
-        var controlsByBehaviour: [String: Set<String>] = [:]
-        var numericByBehaviour: [String: [String: Double]] = [:]
-        for e in entries {
-            if e.answeredYes { byBehaviour[e.question, default: []].insert(e.day) }
-            else { controlsByBehaviour[e.question, default: []].insert(e.day) }
-        }
-        // #322: per-question numeric series (question → [day: value]) for numeric journal items. A
-        // numeric series is the same [day: value] shape a metric outcome is, so the effect ranker can
-        // consume it directly (dose-response lands in the v5 hub). Additive: yes/no-only journals
-        // never populate this, so the boolean effect cards are untouched.
-        for e in entries {
-            if let v = e.numericValue { numericByBehaviour[e.question, default: [:]][e.day] = v }
-        }
+        // Stage 1: what the logging card shows. The export's exact question strings join logged days to
+        // imported history.
+        let questions = await repo.importedJournalQuestions()
+        guard generation == loadGeneration else { return }
+        importedQuestions = questions
+        await loadDay()
+        loaded = true
 
-        // The logging card's inputs: the export's exact question strings (so logged days join
-        // imported history) and the selected day's native chip state, a targeted read, since the
-        // merged list carries no deviceId to filter on.
-        let imported = await repo.importedJournalEntries()
-        let importedQs = NSOrderedSet(array: imported.map(\.question)).array as? [String] ?? []
-        let selectedDayKey = Repository.localDayKey(
-            Calendar.current.date(byAdding: .day, value: -journalDayOffset, to: Date()) ?? Date())
-        let nativeAnswers = await repo.nativeJournalAnswers(day: selectedDayKey)
-        let nativeNumeric = await repo.nativeJournalNumeric(day: selectedDayKey)
+        // Stage 2: the analysis. Journal → behaviours map (only "yes" answers count as the behaviour
+        // occurring); a day with no row for a question lands in neither map, so an unanswered day is
+        // never counted as a No (BehaviorInsights.effect). A numeric log is a yes as well (#322).
+        let edits = journalEdits
+        let journal = await repo.journalMaps()
 
         // Daily metrics for the strap-only outcome fallback (merged, imported-wins). The view is
         // MainActor-isolated, so reading the published cache here is on the right actor.
@@ -398,55 +413,139 @@ struct InsightsView: View {
             seriesMap[key] = dict.sorted { $0.key < $1.key }.map { (day: $0.key, value: $0.value) }
         }
 
-        // #322: fold each numeric journal item's series into the same day→value maps the effect ranker
-        // consumes, under a namespaced "journal.numeric:<question>" key so it never collides with the
-        // four fixed metric outcomes. This makes a numeric journal series (caffeine mg, alcohol units)
-        // a first-class series the ranker/correlations can consume, exactly like a metric outcome; the
-        // four boolean effect cards key on Outcome.key only, so they are untouched.
-        for (question, series) in numericByBehaviour {
-            let namespaced = Self.numericJournalKey(question)
-            byKey[namespaced] = series
-            seriesMap[namespaced] = series.sorted { $0.key < $1.key }.map { (day: $0.key, value: $0.value) }
-        }
-
         // Activity Cost (#439): shape the engine's inputs in the VIEW, not the engine. From the loaded
         // sessions build [sport: Set<localDayKey>], collapsing detected/"Activity" into one bucket via
         // displaySport, keeping manual/imported labels, keyed by the LOCAL calendar day the session
         // STARTED (the same local-day calendar DailyMetric.day uses, so the engine's D+1 alignment is
         // honest). The recovery side is [localDayKey: Charge] off the merged DailyMetric.recovery.
-        let costs = Self.computeActivityCosts(workouts: await repo.workoutRows(), days: mergedDays)
+        // Sport and start time are all it needs, so the heart-rate recompute is skipped.
+        let costs = Self.computeActivityCosts(workouts: await repo.workoutRows(reconcileHr: false),
+                                              days: mergedDays)
 
-        await MainActor.run {
-            self.behaviours = byBehaviour
-            self.controls = controlsByBehaviour
-            self.importedQuestions = importedQs
-            self.dayAnswers = nativeAnswers
-            self.dayNumeric = nativeNumeric
-            self.outcomeByKey = byKey
-            self.seriesByKey = seriesMap
-            self.numericJournalByKey = numericByBehaviour
-            self.activityCosts = costs
-            self.loaded = true
-            // Seed the memoized derived state from the freshly loaded inputs.
-            self.recomputeRanked()
-            self.recomputeRelationships()
-            // #833: snapshot what we just read onto the long-lived `repo`, keyed by the seq + dayKey we
-            // loaded for, so a later same-state re-mount restores it in-memory instead of re-querying. This
-            // ALSO runs on the direct (non-cached) write-then-reload sites, so the cache always reflects the
-            // freshest read, a subsequent re-mount never restores stale data behind a journal toggle.
-            self.repo.insightsCache = InsightsLoadCache(
-                behaviours: byBehaviour,
-                controls: controlsByBehaviour,
-                importedQuestions: importedQs,
-                dayAnswers: nativeAnswers,
-                journalDayOffset: self.journalDayOffset,
-                outcomeByKey: byKey,
-                seriesByKey: seriesMap,
-                activityCosts: costs,
-                numericJournalByKey: numericByBehaviour)
-            self.repo.insightsLoadedSeq = self.repo.refreshSeq
-            self.repo.insightsLoadedDayKey = self.currentDayKey
+        guard generation == loadGeneration else { return }
+        outcomeByKey = byKey
+        seriesByKey = seriesMap
+        activityCosts = costs
+        applyJournal(journal)
+        recomputeRelationships()
+        analysisLoaded = true
+        repo.insightsLoadedSeq = seq
+        repo.insightsLoadedDayKey = dayKey
+        // An answer given while the above was running may be missing from it: read the journal once more.
+        if edits == journalEdits { saveCache() } else { await reloadJournal() }
+    }
+
+    /// The journal day the card is showing, as a local-day key.
+    private var selectedJournalDay: String {
+        Repository.localDayKey(
+            Calendar.current.date(byAdding: .day, value: -journalDayOffset, to: Date()) ?? Date())
+    }
+
+    /// Read the selected day's own answers (the chips and number fields), nothing else.
+    private func loadDay() async {
+        while true {
+            let edits = journalEdits
+            let day = selectedJournalDay
+            await journalWrite?.value
+            let answers = await repo.nativeJournalAnswers(day: day)
+            let numbers = await repo.nativeJournalNumeric(day: day)
+            // A tap or a day change during the read makes it stale: read again.
+            guard edits == journalEdits, day == selectedJournalDay else { continue }
+            dayAnswers = answers
+            dayNumeric = numbers
+            return
         }
+    }
+
+    /// One answer from the logging card: show it now, save it in order behind any earlier one, and
+    /// re-rank the effects once the taps stop.
+    private func answerJournal(_ question: String, _ answer: JournalAnswer?) {
+        let day = selectedJournalDay
+        switch answer {
+        case .none:
+            dayAnswers[question] = nil
+            dayNumeric[question] = nil
+        case .yesNo(let yes):
+            dayAnswers[question] = yes
+            dayNumeric[question] = nil
+        case .number(let value):
+            dayAnswers[question] = true
+            dayNumeric[question] = value
+        }
+        saveAnswer(question, answer, day: day)
+        journalRefresh?.cancel()
+        journalRefresh = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            await reloadJournal()
+        }
+    }
+
+    private func saveAnswer(_ question: String, _ answer: JournalAnswer?, day: String) {
+        journalEdits += 1
+        // The parked snapshot predates this answer; `reloadJournal` parks a new one.
+        repo.insightsCache = nil
+        let repo = self.repo
+        let previous = journalWrite
+        journalWrite = Task {
+            await previous?.value
+            switch answer {
+            case .none:
+                await repo.clearJournalAnswer(day: day, question: question)
+            case .yesNo(let yes):
+                await repo.saveJournalAnswer(day: day, question: question, answeredYes: yes)
+            case .number(let value):
+                await repo.saveJournalNumeric(day: day, question: question, value: value)
+            }
+        }
+    }
+
+    /// Re-rank after journal answers changed. Only the journal is read again: the outcomes, workouts and
+    /// relationships don't depend on it. Before the first analysis is in there is nothing to update, and
+    /// `load` picks the answers up itself.
+    private func reloadJournal() async {
+        guard analysisLoaded else { return }
+        while true {
+            let edits = journalEdits
+            await journalWrite?.value
+            let journal = await repo.journalMaps()
+            guard edits == journalEdits else { continue }
+            applyJournal(journal)
+            saveCache()
+            return
+        }
+    }
+
+    private func applyJournal(_ journal: JournalMaps) {
+        behaviours = journal.behaviours
+        controls = journal.controls
+        numericJournalByKey = journal.numeric
+        // #322: a numeric item's series also sits beside the metric outcomes, under a namespaced key so
+        // it never collides with the four fixed ones. Rebuilt whole, so a cleared value leaves.
+        let prefix = Self.numericJournalKey("")
+        outcomeByKey = outcomeByKey.filter { !$0.key.hasPrefix(prefix) }
+        seriesByKey = seriesByKey.filter { !$0.key.hasPrefix(prefix) }
+        for (question, series) in journal.numeric {
+            let key = Self.numericJournalKey(question)
+            outcomeByKey[key] = series
+            seriesByKey[key] = series.sorted { $0.key < $1.key }.map { (day: $0.key, value: $0.value) }
+        }
+        recomputeRanked()
+    }
+
+    /// #833: park what is on screen on the long-lived `repo`, so a re-mount in the same data state
+    /// restores it instead of reading it all again. Filed under the seq + dayKey `load` stamped.
+    private func saveCache() {
+        repo.insightsCache = InsightsLoadCache(
+            behaviours: behaviours,
+            controls: controls,
+            importedQuestions: importedQuestions,
+            dayAnswers: dayAnswers,
+            journalDayOffset: journalDayOffset,
+            outcomeByKey: outcomeByKey,
+            seriesByKey: seriesByKey,
+            activityCosts: activityCosts,
+            numericJournalByKey: numericJournalByKey)
     }
 
     /// #833: restore the loaded snapshot from a same-state `repo` cache on a re-mount, so the screen repaints
@@ -468,6 +567,7 @@ struct InsightsView: View {
         numericJournalByKey = c.numericJournalByKey
         activityCosts = c.activityCosts
         loaded = true
+        analysisLoaded = true
         recomputeRanked()
         recomputeRelationships()
     }
@@ -847,10 +947,9 @@ struct InsightsView: View {
 
     private func markExperimentToday(_ answeredYes: Bool) async {
         guard let behavior = activeExperimentSnapshot?.behavior else { return }
-        await repo.saveJournalAnswer(day: Repository.localDayKey(Date()),
-                                     question: behavior,
-                                     answeredYes: answeredYes)
-        await load()
+        saveAnswer(behavior, .yesNo(answeredYes), day: Repository.localDayKey(Date()))
+        await loadDay()
+        await reloadJournal()
     }
 
     private func experimentConfidence(baselineCount: Int,
