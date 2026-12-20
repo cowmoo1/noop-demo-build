@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.2.6"
+    static let currentVersion = "12.2.8"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,15 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.8",
+            title: "Coach widget chat and simpler Google sign-in",
+            date: "December 2026",
+            items: [
+                "**Chat in the Coach widget.** The large Coach widget shows your recent chat as bubbles, with up and down arrows to page back. It now shows from the first launch, not only after a new message.",
+                "**Google Calendar.** Turn on Sync with Google Calendar and sign in. The one-time setup field is tucked away.",
+            ]
+        ),
         Release(
             version: "12.2.6",
             title: "Coach gets its own page",

@@ -92,6 +92,19 @@ struct CoachBriefProvider: TimelineProvider {
                 return CoachChatLine(fromUser: d["r"] == "u", text: t)
             }
         }
+        // 12.2.8: a fresh install has no chat log yet. Build one from the newest exchange, or a hint, so the
+        // new bubble layout always shows instead of silently falling back to the old preview.
+        if log.isEmpty {
+            if let q = defaults?.string(forKey: "coachBrief.lastQuestion"), !q.isEmpty {
+                log.append(CoachChatLine(fromUser: true, text: q))
+            }
+            if let r = defaults?.string(forKey: "coachBrief.lastReply"), !r.isEmpty {
+                log.append(CoachChatLine(fromUser: false, text: r))
+            }
+        }
+        if log.isEmpty {
+            log = [CoachChatLine(fromUser: false, text: "Ask Coach anything. Your chat shows here.")]
+        }
         return CoachBriefEntry(
             date: Date(), briefText: text, briefDate: date,
             lastQuestion: defaults?.string(forKey: "coachBrief.lastQuestion"),
@@ -213,7 +226,7 @@ struct CoachBriefWidgetView: View {
                 }
             }
 
-            if !entry.chatLog.isEmpty {
+            if true {
                 chatPager
             } else {
             Link(destination: Self.coachURL("chat")) {

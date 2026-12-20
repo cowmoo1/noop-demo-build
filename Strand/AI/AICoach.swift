@@ -673,6 +673,14 @@ final class AICoachEngine: ObservableObject {
         didLoadPersistedMessages = true
         guard messages.isEmpty, let store = await repo.storeHandle() else { return }
         guard let rows = try? await store.coachMessages(), !rows.isEmpty else { return }
+        #if os(iOS)
+        // 12.2.8: mirror the stored chat to the widget on open, even when an older conversation is not restored
+        // on screen, so the widget never waits for a brand new message to show the chat bubbles.
+        let widgetRows = rows.sorted { $0.orderIndex < $1.orderIndex }.suffix(24)
+        CoachBriefScheduler.publishChatLog(widgetRows.map {
+            ["r": $0.role == ChatMessage.Role.user.rawValue ? "u" : "a", "t": String($0.text.prefix(600))]
+        })
+        #endif
         // Recover the day this transcript was last written on FROM THE ROWS. `conversationDay` lives in
         // memory, so a process restart brought it back nil, and `isStaleConversation(nil, ...)` is false
         // by design (nothing sent yet is never stale), which meant a restored conversation from any
