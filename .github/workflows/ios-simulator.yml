@@ -14,7 +14,7 @@ jobs:
       - run: xcodegen generate
       - name: Build NOOPiOS for the iOS Simulator
         run: >-
-          xcodebuild -scheme NOOPiOS -configuration Debug -sdk iphonesimulator
+          xcodebuild -scheme NOOPiOS -configuration Debug
           -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
           build
