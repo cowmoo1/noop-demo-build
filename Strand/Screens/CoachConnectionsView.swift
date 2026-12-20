@@ -41,7 +41,7 @@ struct CoachGoogleCalendarCard: View {
                     }
                 }
                 .tint(StrandPalette.accent)
-                .disabled(google.busy || (!google.enabled && !google.hasClientID))
+                .disabled(google.busy)
                 .accessibilityLabel("Sync with Google Calendar")
 
                 if google.busy {
@@ -54,17 +54,26 @@ struct CoachGoogleCalendarCard: View {
                 }
 
                 if !google.enabled && !google.hasClientID {
-                    Text("One-time setup: paste the Google OAuth client ID for this app (an iOS client from Google Cloud with the Calendar API turned on).")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    TextField("123-abc.apps.googleusercontent.com", text: $pastedClientID)
-                        .font(StrandFont.captionNumber)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
+                    // 12.2.7: signing in is just the switch above. The client ID is a one-time
+                    // developer step, so it lives behind a closed disclosure instead of in the way.
+                    DisclosureGroup("This build isn't set up for Google yet") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Paste the Google client ID for this app once (an iOS client from Google Cloud with the Calendar API turned on). After that, the switch above is all you need.")
+                                .font(StrandFont.footnote)
+                                .foregroundStyle(StrandPalette.textTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            TextField("123-abc.apps.googleusercontent.com", text: $pastedClientID)
+                                .font(StrandFont.captionNumber)
+                                .textFieldStyle(.roundedBorder)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
                 }
 
                 if google.enabled {

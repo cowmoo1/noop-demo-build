@@ -770,6 +770,9 @@ final class AICoachEngine: ObservableObject {
         let before = messages.dropLast().last
         let question = (before?.role == .user) ? before?.text : nil
         CoachBriefScheduler.publishLastExchange(question: question, reply: reply.text)
+        // 12.2.7: also the recent chat log (last 24 messages) so the widget can page back through it.
+        let log = messages.suffix(24).map { ["r": $0.role == .user ? "u" : "a", "t": String($0.text.prefix(600))] }
+        CoachBriefScheduler.publishChatLog(log)
         #endif
     }
 

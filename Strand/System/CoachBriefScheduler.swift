@@ -152,6 +152,16 @@ enum CoachBriefScheduler {
         defaults.set(Date(), forKey: "coachBrief.lastReplyDate")
         WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
     }
+
+    /// 12.2.7: publish the recent chat log (oldest first; each item `r` = "u"/"a", `t` = text) for the
+    /// widget's up/down paging, and jump the widget back to the newest messages.
+    static func publishChatLog(_ items: [[String: String]]) {
+        guard let defaults = UserDefaults(suiteName: WidgetSnapshot.suiteName),
+              let data = try? JSONSerialization.data(withJSONObject: items) else { return }
+        defaults.set(data, forKey: "coachBrief.chatLog")
+        defaults.set(0, forKey: "coachBrief.pageOffset")
+        WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+    }
     #endif
 
     /// The WidgetKit kind string for the coach-brief widget. Must match the `kind` property on

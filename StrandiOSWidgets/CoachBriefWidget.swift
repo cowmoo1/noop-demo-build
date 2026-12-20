@@ -19,7 +19,39 @@ struct CoachBriefEntry: TimelineEntry {
     var lastQuestion: String? = nil
     var lastReply: String? = nil
     var lastReplyDate: Date? = nil
+    /// 12.2.7: recent chat log, oldest first, and how many pages back the widget is scrolled.
+    var chatLog: [CoachChatLine] = []
+    var pageOffset: Int = 0
 }
+
+/// One chat message mirrored from the app (`r` = "u" for you, "a" for Coach).
+struct CoachChatLine: Hashable {
+    let fromUser: Bool
+    let text: String
+}
+
+#if canImport(AppIntents)
+import AppIntents
+
+/// 12.2.7: widgets cannot scroll, so these buttons page through the chat log instead.
+@available(iOS 17.0, *)
+struct CoachChatPageIntent: AppIntent {
+    static var title: LocalizedStringResource = "Scroll Coach chat"
+    static var isDiscoverable: Bool { false }
+
+    @Parameter(title: "Older") var older: Bool
+
+    init() {}
+    init(older: Bool) { self.older = older }
+
+    func perform() async throws -> some IntentResult {
+        let defaults = UserDefaults(suiteName: WidgetSnapshot.suiteName)
+        let current = defaults?.integer(forKey: "coachBrief.pageOffset") ?? 0
+        defaults?.set(max(0, current + (older ? 1 : -1)), forKey: "coachBrief.pageOffset")
+        return .result()
+    }
+}
+#endif
 
 struct CoachBriefProvider: TimelineProvider {
     /// App Group keys — must match `CoachBriefScheduler.K.widgetBriefKey` / `.widgetBriefDateKey`.
@@ -52,11 +84,20 @@ struct CoachBriefProvider: TimelineProvider {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.suiteName)
         let text = defaults?.string(forKey: CoachBriefProvider.briefKey)
         let date = defaults?.object(forKey: CoachBriefProvider.briefDateKey) as? Date
+        var log: [CoachChatLine] = []
+        if let data = defaults?.data(forKey: "coachBrief.chatLog"),
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] {
+            log = raw.compactMap { d in
+                guard let t = d["t"], !t.isEmpty else { return nil }
+                return CoachChatLine(fromUser: d["r"] == "u", text: t)
+            }
+        }
         return CoachBriefEntry(
             date: Date(), briefText: text, briefDate: date,
             lastQuestion: defaults?.string(forKey: "coachBrief.lastQuestion"),
             lastReply: defaults?.string(forKey: "coachBrief.lastReply"),
-            lastReplyDate: defaults?.object(forKey: "coachBrief.lastReplyDate") as? Date
+            lastReplyDate: defaults?.object(forKey: "coachBrief.lastReplyDate") as? Date,
+            chatLog: log, pageOffset: defaults?.integer(forKey: "coachBrief.pageOffset") ?? 0
         )
     }
 }
@@ -172,6 +213,9 @@ struct CoachBriefWidgetView: View {
                 }
             }
 
+            if !entry.chatLog.isEmpty {
+                chatPager
+            } else {
             Link(destination: Self.coachURL("chat")) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let reply = entry.lastReply {
@@ -200,6 +244,7 @@ struct CoachBriefWidgetView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
             }
 
             // Chat box + send, styled like the in-app composer.
@@ -233,7 +278,77 @@ struct CoachBriefWidgetView: View {
                 widgetButton("calendar", action: "schedule", label: "Schedule")
             }
         }
-        .padding(14)
+        .padding(8)
+    }
+
+    // MARK: - Chat log pager (12.2.7)
+
+    /// Messages shown per page. Widgets cannot scroll, so the arrows move this window through the log.
+    private static let pageSize = 3
+
+    private var pageCount: Int { max(1, (entry.chatLog.count + Self.pageSize - 1) / Self.pageSize) }
+    private var page: Int { min(max(0, entry.pageOffset), pageCount - 1) }
+
+    /// The messages on the current page, oldest first. Page 0 is the newest.
+    private var pageMessages: [CoachChatLine] {
+        let end = entry.chatLog.count - page * Self.pageSize
+        let start = max(0, end - Self.pageSize)
+        guard start < end else { return [] }
+        return Array(entry.chatLog[start..<end])
+    }
+
+    private var chatPager: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Link(destination: Self.coachURL("chat")) {
+                VStack(spacing: 5) {
+                    ForEach(Array(pageMessages.enumerated()), id: \.offset) { _, msg in
+                        bubble(msg)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            if #available(iOS 17.0, *) {
+                VStack(spacing: 6) {
+                    pageButton("chevron.up", older: true, enabled: page < pageCount - 1)
+                    Spacer(minLength: 0)
+                    pageButton("chevron.down", older: false, enabled: page > 0)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func bubble(_ msg: CoachChatLine) -> some View {
+        HStack(spacing: 0) {
+            if msg.fromUser { Spacer(minLength: 24) }
+            Text(Self.cleanReply(msg.text))
+                .font(.system(size: 12))
+                .foregroundStyle(StrandPalette.textPrimary)
+                .lineLimit(msg.fromUser ? 2 : 5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(msg.fromUser ? StrandPalette.accent.opacity(0.22) : StrandPalette.surfaceInset,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(StrandPalette.hairline, lineWidth: 1))
+            if !msg.fromUser { Spacer(minLength: 24) }
+        }
+    }
+
+    @available(iOS 17.0, *)
+    private func pageButton(_ symbol: String, older: Bool, enabled: Bool) -> some View {
+        Button(intent: CoachChatPageIntent(older: older)) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? StrandPalette.textPrimary : StrandPalette.textTertiary)
+                .frame(width: 28, height: 34)
+                .background(StrandPalette.surfaceInset,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(older ? "Older messages" : "Newer messages")
     }
 
     private func widgetButton(_ symbol: String, action: String, label: String) -> some View {
