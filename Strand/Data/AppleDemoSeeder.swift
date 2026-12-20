@@ -29,7 +29,13 @@ enum AppleDemoSeeder {
 
     /// True when the process was launched asking for the demo seed (Xcode scheme arg or `simctl
     /// launch … --demo-seed`).
-    static var requested: Bool { CommandLine.arguments.contains("--demo-seed") }
+    static var requested: Bool {
+        #if targetEnvironment(simulator)
+        return true   // simulator builds (browser-phone testing) always start with sample data
+        #else
+        return CommandLine.arguments.contains("--demo-seed")
+        #endif
+    }
 
     /// Seed only if requested AND the store is empty. Safe to call on every launch.
     static func seedIfRequested(into store: WhoopStore) async {
@@ -56,6 +62,28 @@ enum AppleDemoSeeder {
             sourceKind: .liveBLE, capabilities: [.hr, .hrv], status: .paired,
             addedAt: now - 86_400, lastSeenAt: now - 3_600)
         try? registry.add(polar)
+    }
+
+    /// Sample Coach conversation so the Coach screen and the widget chat pager have bubbles to show.
+    private static func seedCoachChat(into store: WhoopStore) async throws {
+        let lines: [(String, String)] = [
+            ("user", "How did I recover last night?"),
+            ("assistant", "Recovery is 72%. HRV is 64 ms, a little above your 30-day average, and resting heart rate is 53 bpm. Sleep was 7h 20m, so you are good for a moderate day."),
+            ("user", "Should I run today?"),
+            ("assistant", "Yes, an easy to moderate run fits. Keep it conversational, around 40 minutes. Save hard intervals for when recovery is above 80%."),
+            ("user", "Any sign of strain building up?"),
+            ("assistant", "Your resting heart rate has held steady for two weeks and HRV is flat to rising, so nothing here points to extra strain. This is sample data, not your real numbers."),
+            ("user", "What is on my calendar tomorrow?"),
+            ("assistant", "Calendar sync is not connected in this demo, so I cannot see your events. Connect Google Calendar in Coach settings to plan around them."),
+            ("user", "Give me a sleep tip."),
+            ("assistant", "Keep wake time within 30 minutes every day, including weekends. It steadies HRV faster than going to bed earlier."),
+        ]
+        let now = Int(Date().timeIntervalSince1970)
+        let rows = lines.enumerated().map { i, l in
+            CoachMessageRow(id: UUID().uuidString, role: l.0, text: l.1, provider: "demo",
+                            createdAt: now, orderIndex: i)
+        }
+        try await store.replaceCoachMessages(rows)
     }
 
     private static func seed(into store: WhoopStore) async throws {
@@ -228,6 +256,7 @@ enum AppleDemoSeeder {
         _ = try await store.upsertAppleDaily(appleRows, deviceId: apple)
         if !workouts.isEmpty { _ = try await store.upsertWorkouts(workouts, deviceId: whoop) }
         if !journal.isEmpty { _ = try await store.upsertJournal(journal, deviceId: whoop) }
+        try? await seedCoachChat(into: store)
         NSLog("AppleDemoSeeder: seeded \(daily.count) days, \(workouts.count) workouts.")
     }
 
