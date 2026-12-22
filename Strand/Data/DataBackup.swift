@@ -65,9 +65,8 @@ enum DataBackup {
     /// ZIP) to a user-chosen file.
     ///
     /// - Parameter checkpoint: invoked first to flush the WAL into the main file. Pass
-    ///   `repo.checkpointForBackup`. Must succeed — a failed checkpoint means committed pages still
-    ///   live in the WAL and would be silently absent from the ZIP; we fail loudly rather than ship
-    ///   a partial backup.
+    ///   `repo.checkpointForBackup`. Tidying only (see `tidyWAL`): the archive is built from a copy taken
+    ///   through SQLite's backup API, which includes committed pages still in the WAL.
     @MainActor
     static func runExport(checkpoint: @escaping () async -> Bool) async -> BackupResult {
         let dbPath: String
@@ -77,12 +76,6 @@ enum DataBackup {
         let dbURL = URL(fileURLWithPath: dbPath)
         guard FileManager.default.fileExists(atPath: dbPath) else {
             return .failure(String(localized: "There's no NOOP data to export yet. Import or record some first."))
-        }
-
-        // Flush the WAL so the single .sqlite carries everything. Required for ZIP (no sidecar
-        // fallback in a single-file archive).
-        guard await checkpoint() else {
-            return .failure(String(localized: "Couldn't safely export right now. Recent changes are still in the database's write-ahead log. Close any in-flight sync, then try again."))
         }
 
         #if os(macOS)
@@ -102,12 +95,17 @@ enum DataBackup {
         let fm = FileManager.default
         do {
             // NSSavePanel already handled the "replace existing?" confirmation; clear the target.
+            guard BackupProgress.shared.begin() else { return .failure(alreadyRunningMessage) }
+            defer { BackupProgress.shared.end() }
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            _ = await tidyWAL(checkpoint)
             // Reading the whole SQLite and DEFLATE-compressing it is multi-second on a big library
             // (and #1014 added a quick_check read of the whole file first); run it off the main
             // actor so the UI never beach-balls. Only file paths cross the hop.
-            try await Task.detached(priority: .utility) {
-                try writeVerifiedBackupZip(dbURL: dbURL, to: dest, settingsJSON: currentSettingsJSON())
+            let report = BackupProgress.reporter()
+            try await Task.detached(priority: .userInitiated) {
+                try writeVerifiedBackupZip(dbURL: dbURL, to: dest, settingsJSON: currentSettingsJSON(),
+                                           progress: report)
             }.value
             return exportOutcome(dest, dbURL: dbURL)
         } catch {
@@ -117,12 +115,17 @@ enum DataBackup {
         let fm = FileManager.default
 
         // Stage the compressed backup in temp, then hand it to the share sheet.
-        let staged = fm.temporaryDirectory.appendingPathComponent(defaultBackupName())
+        let staged = NoopScratch.file(defaultBackupName())
         do {
+            guard BackupProgress.shared.begin() else { return .failure(alreadyRunningMessage) }
+            defer { BackupProgress.shared.end() }
             if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
+            _ = await tidyWAL(checkpoint)
             // Off the main actor: same reason as the macOS branch (heavy read + DEFLATE). Only paths hop.
-            try await Task.detached(priority: .utility) {
-                try writeVerifiedBackupZip(dbURL: dbURL, to: staged, settingsJSON: currentSettingsJSON())
+            let report = BackupProgress.reporter()
+            try await Task.detached(priority: .userInitiated) {
+                try writeVerifiedBackupZip(dbURL: dbURL, to: staged, settingsJSON: currentSettingsJSON(),
+                                           progress: report)
             }.value
         } catch {
             return .failure(String(localized: "Export failed: \(error.localizedDescription)"))
@@ -130,6 +133,69 @@ enum DataBackup {
         guard let dest = await DocumentPicker.export(staged) else { return .cancelled }
         return exportOutcome(dest, dbURL: dbURL)
         #endif
+    }
+
+    static var alreadyRunningMessage: String {
+        String(localized: "A backup is already running. Wait for it to finish, then try again.")
+    }
+
+    /// Ask the store to fold its WAL into the main file, but wait at most `limit` for the answer.
+    ///
+    /// Housekeeping, not a requirement: the copy a backup is made from comes through SQLite's own backup
+    /// API, which reads committed pages out of the WAL. The request queues behind whatever the store is
+    /// already doing (a strap sync, a rescore), and waiting on that without a limit left the button on
+    /// "Working…" before a single byte had been written.
+    static func tidyWAL(_ checkpoint: @escaping () async -> Bool,
+                        limit: TimeInterval = 3) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let once = OnceFlag()
+            Task {
+                let ok = await checkpoint()
+                if once.claim() { done.resume(returning: ok) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+                if once.claim() { done.resume(returning: false) }
+            }
+        }
+    }
+
+    /// True for exactly one caller, whichever asks first.
+    final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if claimed { return false }
+            claimed = true
+            return true
+        }
+    }
+
+    /// Not enough room to stage a backup. Said before the work starts, not after minutes of it.
+    private struct BackupNeedsSpace: LocalizedError {
+        let needed: Int64
+        let free: Int64
+        var errorDescription: String? {
+            let n = ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)
+            let f = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            return String(localized: "making a backup needs about \(n) free for a moment, and this device has \(f).")
+        }
+    }
+
+    /// Room for the working copy plus the finished file, which is about a third of it.
+    private static func requireFreeSpace(forDatabaseAt dbURL: URL) throws {
+        var bytes: Int64 = 0
+        for suffix in ["", "-wal"] {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: dbURL.path + suffix)
+            bytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        let needed = bytes + bytes / 2
+        let values = try? NoopScratch.directory()
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        // Zero is what a volume that cannot answer reports, so it never refuses a backup.
+        guard let free = values?.volumeAvailableCapacityForImportantUsage, free > 0, free < needed else { return }
+        throw BackupNeedsSpace(needed: needed, free: free)
     }
 
     /// #1014 defence-in-depth (export side): the export's failure when the LIVE database itself is
@@ -222,17 +288,35 @@ enum DataBackup {
         verifyWrittenBackup(at: url) == .intact
     }
 
-    static func writeVerifiedBackupZip(dbURL: URL, to dest: URL, settingsJSON: Data?) throws {
+    static func writeVerifiedBackupZip(dbURL: URL, to dest: URL, settingsJSON: Data?,
+                                       progress: @escaping @Sendable (BackupProgress.Stage, Double) -> Void = { _, _ in }) throws {
+        try requireFreeSpace(forDatabaseAt: dbURL)
         // #2885: zip a copy taken through SQLite's backup API, not the live file. The store stays open, so
         // a checkpoint during a slow (backgrounded) zip rewrote pages under the reader and the archive held
         // a torn mix. The copy is one read transaction, so it is consistent and doesn't block strap writes.
         let copy = NoopScratch.file("backup-copy-\(UUID().uuidString).sqlite")
         defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: copy.path + s) } }
-        try snapshotDatabase(at: dbURL.path, to: copy.path)
-        if let complaint = DatabaseIntegrity.quickCheckFailure(atPath: copy.path) {
+        try snapshotDatabase(at: dbURL.path, to: copy.path) { progress(.copying, $0) }
+        // The integrity check and the compression both read the whole copy and neither depends on the
+        // other, so they run side by side. A damaged database still never becomes a backup: the verdict is
+        // awaited before this returns, and the file written meanwhile is removed.
+        let check = IntegrityCheck(path: copy.path)
+        do {
+            try writeBackupZip(dbURL: copy, to: dest, settingsJSON: settingsJSON,
+                               manifestJSON: currentManifestJSON(),
+                               progress: { progress(.compressing, $0) },
+                               shouldAbort: { check.hasFailed })
+        } catch {
+            let complaint = check.wait()
+            try? FileManager.default.removeItem(at: dest)
+            if let complaint { throw ExportIntegrityFailure(complaint: complaint) }
+            throw error
+        }
+        if let complaint = check.wait() {
+            try? FileManager.default.removeItem(at: dest)
             throw ExportIntegrityFailure(complaint: complaint)
         }
-        try writeBackupZip(dbURL: copy, to: dest, settingsJSON: settingsJSON, manifestJSON: currentManifestJSON())
+        progress(.saving, 0)
         switch verifyWrittenBackup(at: dest) {
         case .intact:
             break
@@ -265,7 +349,45 @@ enum DataBackup {
         return Data(json.utf8)
     }
 
-    private static func writeBackupZip(dbURL: URL, to dest: URL, settingsJSON: Data?, manifestJSON: Data) throws {
+    /// `PRAGMA quick_check` running on its own thread beside the compression.
+    private final class IntegrityCheck: @unchecked Sendable {
+        private let lock = NSLock()
+        private let group = DispatchGroup()
+        private var complaint: String?
+
+        init(path: String) {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let found = DatabaseIntegrity.quickCheckFailure(atPath: path)
+                lock.lock(); complaint = found; lock.unlock()
+                group.leave()
+            }
+        }
+
+        var hasFailed: Bool { lock.lock(); defer { lock.unlock() }; return complaint != nil }
+
+        /// Block until the verdict is in. nil = healthy.
+        func wait() -> String? {
+            group.wait()
+            lock.lock(); defer { lock.unlock() }
+            return complaint
+        }
+    }
+
+    private static func writeBackupZip(dbURL: URL, to dest: URL, settingsJSON: Data?, manifestJSON: Data,
+                                       progress: (Double) -> Void = { _ in },
+                                       shouldAbort: () -> Bool = { false }) throws {
+        // 12.2.9: the multi-core writer produces the same container. ZIPFoundation stays for a database
+        // past the classic ZIP limit, which it writes as ZIP64.
+        let size = (try FileManager.default.attributesOfItem(atPath: dbURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        if size <= BackupArchiveWriter.maxEntryBytes {
+            var extras: [BackupArchiveWriter.SmallEntry] = []
+            if let settingsJSON { extras.append(.init(name: BackupSettings.entryName, data: settingsJSON)) }
+            extras.append(.init(name: BackupManifest.entryName, data: manifestJSON))
+            try BackupArchiveWriter.write(fileURL: dbURL, entryName: backupEntryName, extras: extras, to: dest,
+                                          progress: progress, shouldAbort: shouldAbort)
+            return
+        }
         let archive = try Archive(url: dest, accessMode: .create)
         try archive.addEntry(with: backupEntryName, fileURL: dbURL, compressionMethod: .deflate)
         let fm = FileManager.default
@@ -305,11 +427,12 @@ enum DataBackup {
     }
 
     /// (Backup & Sync) Write a `.noopbak` to a SPECIFIC `dest` URL with NO save panel: the folder /
-    /// auto-backup path. Checkpoints the WAL (so the single `.sqlite` is whole) then writes the same
+    /// auto-backup path. Asks for a checkpoint (see `tidyWAL`) then writes the same
     /// deflate ZIP via the same `writeBackupZip` the interactive export uses, so folder / auto backups
     /// are byte-identical to a manual export. The CALLER owns any security-scoped access to `dest`
     /// (start/stop around this call). Never presents UI, so it is safe off the main actor.
-    static func writeBackup(checkpoint: @escaping () async -> Bool, to dest: URL) async -> BackupResult {
+    static func writeBackup(checkpoint: @escaping () async -> Bool, to dest: URL,
+                            progress: @escaping @Sendable (BackupProgress.Stage, Double) -> Void = { _, _ in }) async -> BackupResult {
         let dbPath: String
         do { dbPath = try StorePaths.defaultDatabasePath() }
         catch { return .failure(String(localized: "Couldn't locate the NOOP database. \(error.localizedDescription)")) }
@@ -318,15 +441,11 @@ enum DataBackup {
         guard FileManager.default.fileExists(atPath: dbPath) else {
             return .failure(String(localized: "There's no NOOP data to export yet."))
         }
-        // Flush the WAL into the single file (same requirement as the interactive export: a single-file
-        // ZIP has no sidecar fallback, so committed pages still in the WAL would otherwise be absent).
-        guard await checkpoint() else {
-            return .failure(String(localized: "Couldn't safely back up right now. Recent changes are still in the write-ahead log."))
-        }
+        _ = await tidyWAL(checkpoint)
         do {
             let fm = FileManager.default
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-            try writeVerifiedBackupZip(dbURL: dbURL, to: dest, settingsJSON: currentSettingsJSON())
+            try writeVerifiedBackupZip(dbURL: dbURL, to: dest, settingsJSON: currentSettingsJSON(), progress: progress)
             return exportOutcome(dest, dbURL: dbURL)
         } catch {
             return .failure(String(localized: "Backup failed: \(error.localizedDescription)"))
@@ -355,6 +474,7 @@ enum DataBackup {
     /// the caller informs the user.
     @MainActor
     static func runImport(allowOversize: Bool = false) async -> BackupResult {
+        guard !BackupProgress.shared.isRunning else { return .failure(alreadyRunningMessage) }
         let dbPath: String
         do { dbPath = try StorePaths.defaultDatabasePath() }
         catch { return .failure(String(localized: "Couldn't locate the NOOP database. \(error.localizedDescription)")) }
@@ -727,17 +847,32 @@ enum DataBackup {
     }
 
     /// One self-contained copy of the database at `path`, including committed pages still in its WAL.
-    private static func snapshotDatabase(at path: String, to dest: String) throws {
+    ///
+    /// Copied in steps so a caller can show how far it is. The source connection holds one read
+    /// transaction across all of them: without it a strap write between two steps would send the copy back
+    /// to the start, and a steady sync could keep it there.
+    private static func snapshotDatabase(at path: String, to dest: String,
+                                         progress: (Double) -> Void = { _ in }) throws {
         var src: OpaquePointer?, dst: OpaquePointer?
         defer { sqlite3_close(src); sqlite3_close(dst) }
         guard sqlite3_open_v2(path, &src, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
               sqlite3_open_v2(dest, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
+              sqlite3_busy_timeout(src, 10_000) == SQLITE_OK,
+              sqlite3_exec(src, "BEGIN; SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK,
               let backup = sqlite3_backup_init(dst, "main", src, "main") else {
             throw SnapshotError(errorDescription: "couldn't snapshot the current database: "
                 + String(cString: sqlite3_errmsg(dst ?? src)))
         }
-        let step = sqlite3_backup_step(backup, -1)
+        var step = SQLITE_OK
+        repeat {
+            step = sqlite3_backup_step(backup, 4096)
+            let total = sqlite3_backup_pagecount(backup)
+            if total > 0 {
+                progress(1 - Double(sqlite3_backup_remaining(backup)) / Double(total))
+            }
+        } while step == SQLITE_OK
         sqlite3_backup_finish(backup)
+        sqlite3_exec(src, "COMMIT;", nil, nil, nil)
         guard step == SQLITE_DONE else {
             try? FileManager.default.removeItem(atPath: dest)
             throw SnapshotError(errorDescription: "couldn't snapshot the current database (SQLite \(step))")

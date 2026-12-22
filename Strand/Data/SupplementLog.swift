@@ -135,7 +135,7 @@ final class SupplementStore: ObservableObject {
 
     /// 12.2.5: whether `supplement` was part of the list on `day`. Added later and never recorded on that
     /// day means it did not exist yet, so it must not turn a finished past day into a missed one.
-    private func isInList(_ supplement: Supplement, on day: String) -> Bool {
+    func isInList(_ supplement: Supplement, on day: String) -> Bool {
         if state.plans[day]?[supplement.id.uuidString] != nil { return true }
         if (state.taken[day]?[supplement.id.uuidString] ?? 0) > 0 { return true }
         return Repository.dayString(supplement.createdAt) <= day

@@ -87,6 +87,8 @@ enum ScreenIdle {
         case session
         /// A strap history sync, while Settings → "Keep screen on while syncing" is on (iOS).
         case strapSync
+        /// A backup being written: iOS suspends the app when the screen locks, which stalls it.
+        case backup
     }
 
     /// UserDefaults key for the "Keep screen on while syncing" toggle (default OFF). iOS-only behaviour;

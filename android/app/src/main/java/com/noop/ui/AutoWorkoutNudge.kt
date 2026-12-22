@@ -50,7 +50,7 @@ import java.util.Locale
  * AutoWorkoutNudge — the NON-DESTRUCTIVE "looks like a workout" Today card (MVP auto-detect, opt-in).
  *
  * Android twin of iOS `AutoWorkoutCard` (Strand/Screens/AutoWorkoutCard.swift), wired to the byte-parity
- * [AutoWorkoutDetector]. Gated on [NoopPrefs.autoDetectWorkouts] (default OFF) — when off, NOTHING runs
+ * [AutoWorkoutDetector]. Gated on [NoopPrefs.autoDetectWorkouts] (default ON) — when off, NOTHING runs
  * and nothing renders. When on, after Today appears (and whenever the data refreshes) it scans the last
  * couple of days of strap HR through the pure detector, excludes any window that OVERLAPS a saved workout
  * (any source) or was previously dismissed, and surfaces ONE card — the most recent candidate:
@@ -288,6 +288,7 @@ private suspend fun autoDetectCandidate(
         activityFileRows = repo.workouts(ActivityFileImporter.SOURCE_ID, fromSec, nowSec),
     )
     val saved = savedRows.map { it.startTs to it.endTs }
+    val maxHr = ProfileStore.from(context).hrMax
 
     // Workouts & GPS test mode (Test Centre): when on, run the diagnostic twin which returns the SAME
     // candidates detect(...) does (it reuses detect verbatim) plus the inputs / thresholds / per-window why
@@ -296,12 +297,12 @@ private suspend fun autoDetectCandidate(
     val candidates = if (com.noop.testcentre.TestCentre.from(context)
             .active(com.noop.testcentre.TestDomain.WORKOUTS)
     ) {
-        val (results, trace) = AutoWorkoutDetectorTrace.detectTrace(
+        val (results, trace) = com.noop.analytics.AutoWorkoutSessions.detectTrace(
             hr = hr,
             restingHR = restingHr,
-            gravity = emptyList(),
+            maxHR = maxHr,
             savedWorkouts = saved,
-            path = "autoDetect",
+            now = nowSec,
         )
         for (line in trace) viewModel.ble.externalLog(line, com.noop.testcentre.TestDomain.WORKOUTS)
 
@@ -331,11 +332,12 @@ private suspend fun autoDetectCandidate(
         }
         results
     } else {
-        AutoWorkoutDetector.detect(
+        com.noop.analytics.AutoWorkoutSessions.detect(
             hr = hr,
             restingHR = restingHr,
-            gravity = emptyList(), // HR-only MVP (matches iOS passing motion: nil)
+            maxHR = maxHr,
             savedWorkouts = saved,
+            now = nowSec,
         )
     }
     // Honor BOTH historic dismissal stores. The suggestion MVP wrote exact tokens to SharedPreferences;

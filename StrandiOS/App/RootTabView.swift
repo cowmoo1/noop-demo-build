@@ -25,6 +25,7 @@ struct RootTabView: View {
 
     /// The live gym session, owned at the app root — see `LiftSessionController`.
     @EnvironmentObject private var liftSession: LiftSessionController
+    @ObservedObject private var journalReminders = JournalReminders.shared
     /// External entry points must wait until the mandatory first-run gates have completed. The root owns
     /// that state; keeping it explicit here prevents this shell's window-level sheet from covering a gate.
     let homeScreenQuickActionsEnabled: Bool
@@ -209,7 +210,8 @@ struct RootTabView: View {
         }
         // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
         // shared pillar sheet. Cleared so the same tap can fire again later.
-        .onChange(of: router.requestedDestination) { _, dest in
+        // `initial`: a notification that launched the app has set its destination before this view exists.
+        .onChange(of: router.requestedDestination, initial: true) { _, dest in
             switch dest {
             case .devices:
                 showDevices = true
@@ -230,6 +232,8 @@ struct RootTabView: View {
                     router.requestedDestination = nil
                     break
                 }
+                // The journal sheet can ask for Coach too, and would otherwise stay on top of it.
+                quickAction = nil
                 withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.24)) { selectedTab = 3 }
                 router.requestedDestination = nil
             case .trends:
@@ -285,9 +289,15 @@ struct RootTabView: View {
                     // session bar sits on top of the tab labels.
                     .padding(.bottom, NoopMetrics.tabBarClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let day = journalReminders.morningOffer {
+                JournalMorningBanner(day: day)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, NoopMetrics.tabBarClearance)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.25), value: liftSession.isActive)
+        .animation(.easeInOut(duration: 0.25), value: journalReminders.morningOffer)
         // A session left running by a previous launch is back before this view exists
         // (`LiftSessionController.resumeSaved`, from `StrandiOSApp.init`), as the BAR — not as a sheet
         // thrown in the user's face; they open it when they want it.

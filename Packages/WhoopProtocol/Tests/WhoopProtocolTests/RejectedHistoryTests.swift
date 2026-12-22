@@ -28,6 +28,51 @@ final class RejectedHistoryTests: XCTestCase {
     private let whoop5V26Hex =
         "aa015000010035412f1a80ad418401f0a3266aae470100c3c5050068faccfa8dfb46fc8bfd4cfebafedafe6dff56ffd5fffbff37ff6afce5f9d7f8dffa5efc98fddbfe5afe84fe15ff5cff405fb33c50080101006cb67c17"
 
+    // MARK: - sync shortcuts must not change any answer
+
+    /// Handing over frames that are already decoded must archive exactly what decoding them here would.
+    func testReusingParsedFramesArchivesTheSameRecords() {
+        for (family, hexes) in [(DeviceFamily.whoop4, [v24Hex]), (.whoop5, [whoop5V18Hex, whoop5V26Hex])] {
+            var frames: [[UInt8]] = [[], [0xAA, 0x01]]
+            for hex in hexes {
+                let good = bytes(hex)
+                frames.append(good)
+                for i in stride(from: 1, to: good.count, by: 3) {
+                    var bad = good
+                    bad[i] ^= 0xFF
+                    frames.append(bad)
+                }
+                frames.append(Array(good.dropLast(5)))
+            }
+            let parsed = frames.map { parseFrame($0, family: family) }
+            let fresh = rejectedHistoricalRecords(frames, family: family)
+            XCTAssertFalse(fresh.isEmpty)
+            XCTAssertEqual(rejectedHistoricalRecords(frames, family: family, parsed: parsed), fresh)
+            // A list that does not line up is ignored rather than trusted.
+            XCTAssertEqual(rejectedHistoricalRecords(frames, family: family, parsed: Array(parsed.dropLast())), fresh)
+        }
+    }
+
+    /// A frame the shortcut skips must be one the full decode would not have acted on either.
+    func testSkippedPacketTypesNeverClassifyAsAMarker() {
+        for (family, hex, typeIndex) in [(DeviceFamily.whoop4, v24Hex, 4), (.whoop5, whoop5V18Hex, 8)] {
+            for type in UInt8.min...UInt8.max {
+                var f = bytes(hex)
+                f[typeIndex] = type
+                if !mayBeHistoricalMeta(f, family: family) {
+                    XCTAssertNotEqual(parseFrame(f, family: family).typeName, "METADATA")
+                    XCTAssertTrue([47, 48, 50].contains(type))
+                }
+            }
+            for marker in [UInt8(49), 56] {
+                var f = bytes(hex)
+                f[typeIndex] = marker
+                XCTAssertTrue(mayBeHistoricalMeta(f, family: family))
+            }
+            XCTAssertTrue(mayBeHistoricalMeta([], family: family))
+        }
+    }
+
     // MARK: - clean records are NOT rejected
 
     func testDecodableWhoop4RecordNotRejected() {

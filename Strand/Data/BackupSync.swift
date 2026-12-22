@@ -298,10 +298,27 @@ enum FolderBackup {
     // MARK: - Backup / prune
 
     /// Write one snapshot into the bookmarked folder, stamp the last-backup time, then prune to keepN.
-    /// Returns true on success. Runs the whole-DB ZIP off the caller's thread; never touches UI.
+    /// Runs the whole-DB ZIP off the caller's thread; the only UI it touches is `BackupProgress`.
     @discardableResult
-    static func backupNow(checkpoint: @escaping () async -> Bool) async -> Bool {
-        guard let folder = resolveFolder() else { return false }
+    static func backupNow(checkpoint: @escaping () async -> Bool) async -> BackupOutcome {
+        guard let folder = resolveFolder() else {
+            return .failed(String(localized: "NOOP can't open your backup folder any more. Choose it again, then retry."))
+        }
+        guard await BackupProgress.shared.begin() else { return .failed(DataBackup.alreadyRunningMessage) }
+        let outcome = await writeSnapshot(into: folder, checkpoint: checkpoint)
+        await BackupProgress.shared.end()
+        return outcome
+    }
+
+    /// How a folder backup ended. `failed` carries a sentence the screen shows as it is.
+    enum BackupOutcome: Equatable {
+        case saved
+        case failed(String)
+    }
+
+    private static func writeSnapshot(into folder: URL,
+                                      checkpoint: @escaping () async -> Bool) async -> BackupOutcome {
+        let report = BackupProgress.reporter()
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
 
@@ -313,16 +330,20 @@ enum FolderBackup {
         // 12.2.5: build and verify the zip in a private scratch file first, then hand the finished file to
         // the folder in one coordinated copy. Writing straight into an iCloud Drive folder let iCloud
         // upload a half-written file; one backup (2026-12-16) arrived as a zip with no central directory.
-        let stage = FileManager.default.temporaryDirectory
-            .appendingPathComponent("noop-stage-\(nowMs)-" + BackupSync.snapshotName(nowMs))
+        // Staged in NOOP's own scratch folder, so a copy stranded by a killed run is swept up later.
+        let stage = NoopScratch.file("stage-\(nowMs)-" + BackupSync.snapshotName(nowMs))
         defer { try? FileManager.default.removeItem(at: stage) }
-        let staged = await DataBackup.writeBackup(checkpoint: checkpoint, to: stage)
+        let staged = await DataBackup.writeBackup(checkpoint: checkpoint, to: stage, progress: report)
         switch staged {
         case .exported, .exportedOversize:
-            guard Self.copyFinished(stage, to: dest) else {
-                try? FileManager.default.removeItem(at: dest)
-                return false
+            report(.saving, 0.3)
+            if let problem = await Self.copyFinished(stage, to: dest) {
+                return .failed(problem)
             }
+            report(.saving, 1)
+        case .failure(let message):
+            // Nothing was written to the folder: the archive only ever existed in scratch.
+            return .failed(message)
         default:
             // Remove whatever this run left behind, and note that this is the OPPOSITE of what the
             // interactive export does with an unverifiable file. The two contexts want opposite answers:
@@ -333,31 +354,55 @@ enum FolderBackup {
             // run writes another. (A torn file already deleted itself; this covers the rest.)
             // Twin of the Android FolderBackup delete.
             try? FileManager.default.removeItem(at: dest)
-            return false
+            return .failed(String(localized: "The backup didn't finish. Try again."))
         }
 
         UserDefaults.standard.set(nowMs, forKey: lastKey)
         prune(in: folder)
-        return true
+        return .saved
     }
 
     /// Copies a finished file into place with file coordination (so iCloud sees one complete write) and
-    /// checks the copy is the same size as the source.
-    private static func copyFinished(_ src: URL, to dest: URL) -> Bool {
-        let fm = FileManager.default
-        var coordErr: NSError?
-        var ok = false
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: dest, options: .forReplacing,
-                                                         error: &coordErr) { target in
-            do {
-                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-                try fm.copyItem(at: src, to: target)
-                let a = (try fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.int64Value
-                let b = (try fm.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
-                ok = a != nil && a == b
-            } catch { ok = false }
+    /// checks the copy is the same size as the source. nil = saved, otherwise what went wrong.
+    ///
+    /// Coordination waits for whoever else holds the folder, which for iCloud Drive can be a sync daemon
+    /// that never answers. The wait for PERMISSION is capped at `waitLimit`; once the copy has started it
+    /// runs to the end however long it takes.
+    private static func copyFinished(_ src: URL, to dest: URL, waitLimit: TimeInterval = 60) async -> String? {
+        await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fm = FileManager.default
+                let coordinator = NSFileCoordinator(filePresenter: nil)
+                let turn = DataBackup.OnceFlag()
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + waitLimit) {
+                    if turn.claim() { coordinator.cancel() }
+                }
+                var coordErr: NSError?
+                var problem: String? = String(localized: "The backup was made, but the folder didn't respond, so it couldn't be saved there. If the folder is in iCloud Drive, check you're online, then try again.")
+                coordinator.coordinate(writingItemAt: dest, options: .forReplacing, error: &coordErr) { target in
+                    guard turn.claim() else { return }
+                    do {
+                        if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+                        try fm.copyItem(at: src, to: target)
+                        let a = (try fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.int64Value
+                        let b = (try fm.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
+                        if a != nil, a == b {
+                            problem = nil
+                        } else {
+                            try? fm.removeItem(at: target)
+                            problem = String(localized: "The file saved to your folder was incomplete, so it was removed. Try again.")
+                        }
+                    } catch {
+                        try? fm.removeItem(at: target)
+                        problem = String(localized: "Couldn't save to your backup folder: \(error.localizedDescription)")
+                    }
+                }
+                if problem == nil, let coordErr {
+                    problem = String(localized: "Couldn't save to your backup folder: \(coordErr.localizedDescription)")
+                }
+                done.resume(returning: problem)
+            }
         }
-        return ok && coordErr == nil
     }
 
     /// Best-effort retention: delete snapshots beyond `keepCount`. Listing failures are ignored, and

@@ -3257,11 +3257,20 @@ final class Repository: ObservableObject {
         autoDismissedTokens: [String],
         detectedDismissedTokens: [String]
     ) -> DetectedWorkout? {
-        let exact = Set(autoDismissedTokens)
+        // A session's edges can move by a minute or two when more of the strap's history arrives, so a
+        // dismissal covers whatever mostly overlaps it, not only the identical span. "Mostly" on both
+        // sides: a day-long window dismissed under the old rule must not hide a real session inside it.
+        let dismissed = autoDismissedTokens.compactMap { token -> (start: Int, end: Int)? in
+            let parts = token.split(separator: ":").compactMap { Int($0) }
+            return parts.count == 2 && parts[1] > parts[0] ? (parts[0], parts[1]) : nil
+        }
         let legacy = WorkoutSource.parseDismissedSpans(detectedDismissedTokens)
         return candidates
             .filter { candidate in
-                !exact.contains(autoDetectToken(candidate))
+                !dismissed.contains { span in
+                    let shared = min(candidate.endSec, span.end) - max(candidate.startSec, span.start)
+                    return shared * 2 > max(candidate.endSec - candidate.startSec, span.end - span.start)
+                }
                     && !legacy.contains { span in
                         candidate.startSec < span.end && span.start < candidate.endSec
                     }
@@ -3303,7 +3312,7 @@ final class Repository: ObservableObject {
         return fresh.indices.filter { keepIdx.contains($0) }.map { fresh[$0] }
     }
 
-    /// Run the opt-in detector over the last `daysBack` days of HR and return the single best
+    /// Run the detector over the last `daysBack` days of HR and return the single best
     /// candidate to suggest , newest first , that is NOT already saved and NOT previously dismissed.
     /// Returns nil when the toggle is off, there's nothing to suggest, or detection finds nothing.
     /// PURE READ: never writes a workout. The window scans from `daysBack` days ago to now.
@@ -3322,16 +3331,16 @@ final class Repository: ObservableObject {
         let saved = await workoutRows()
         let savedSpans = saved.map { SavedWorkoutSpan(startSec: $0.startTs, endSec: $0.endTs) }
 
-        // Workouts & GPS test mode: the published 12-minute result remains byte-identical. Aggregate,
-        // local-only comparisons include that 12-minute baseline plus the 10- and 15-minute alternatives.
+        let maxHR = strainProfile.map { Int($0.hrMax) }
+
+        // Workouts & GPS test mode: the trace returns exactly what the card shows. The local-only
+        // comparisons beside it still measure the earlier resting + 30 rule at 10, 12 and 15 minutes.
         // Shadow candidates are compared only with manual/imported labels; legacy detector rows are not
         // ground truth. No shadow output can mutate the DB, visible card, daily scores or anything off-device.
         let candidates: [DetectedWorkout]
         if TestCentre.active(.workouts), workoutsLog != nil {
-            let (results, trace) = AutoWorkoutDetector.detectTrace(
-                hr: hr, restingBpm: restingBpm, motion: nil, savedSpans: savedSpans,
-                minimumSustainedMinutes: AutoWorkoutDetector.minSustainedMin,
-                path: "autoDetect")
+            let (results, trace) = AutoWorkoutDetector.detectSessionsTrace(
+                hr: hr, restingBpm: restingBpm, maxHR: maxHR, savedSpans: savedSpans, now: now)
             for line in trace { emitWorkouts(line) }
             let labelledSpans = saved
                 // `workoutRows()` intentionally returns long-lived history for the UI. Shadow candidates
@@ -3348,9 +3357,11 @@ final class Repository: ObservableObject {
             }
             candidates = results
         } else {
-            candidates = AutoWorkoutDetector.detect(hr: hr, restingBpm: restingBpm,
-                                                    motion: nil, savedSpans: savedSpans,
-                                                    minimumSustainedMinutes: AutoWorkoutDetector.minSustainedMin)
+            // Two days of one-second samples: worked through away from the main thread.
+            candidates = await Task.detached(priority: .utility) {
+                AutoWorkoutDetector.detectSessions(hr: hr, restingBpm: restingBpm, maxHR: maxHR,
+                                                   savedSpans: savedSpans, now: now)
+            }.value
         }
         return Self.selectAutoDetectCandidate(
             candidates,

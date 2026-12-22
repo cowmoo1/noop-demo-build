@@ -1115,6 +1115,12 @@ struct CoachView: View {
                     if !local.isEmpty { extra.append(local) }
                 }
                 #endif
+                let rows = await repo.workoutRows(days: 30, reconcileHr: false)
+                extra.append(TrainingProjection.make(
+                    recorded: TrainingProjection.recordedMinutes(rows, dayKey: Repository.dayString),
+                    plan: WorkoutPlanStore.shared.sessions, today: today).coachBlock)
+                let declined = CoachPlanSuggestion.declinedBlock(WorkoutPlanStore.shared.declined)
+                if !declined.isEmpty { extra.append(declined) }
                 coach.scheduleExtraContext = extra.joined(separator: "\n\n")
             } else {
                 coach.scheduleExtraContext = ""

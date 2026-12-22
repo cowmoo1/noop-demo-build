@@ -4,8 +4,8 @@ import StrandAnalytics
 
 // MARK: - Auto-detected workout prompt (Today screen)
 //
-// A single, dismissible Today card that appears ONLY when the opt-in "Auto-detect workouts"
-// toggle is on and `Repository.autoDetectCandidate()` finds a recent sustained-elevated HR
+// A single, dismissible Today card that appears ONLY when the "Auto-detect workouts"
+// toggle is on (the default) and `Repository.autoDetectCandidate()` finds a recent sustained-elevated HR
 // window that isn't already saved and wasn't previously dismissed.
 //
 // It only ever SUGGESTS: tapping Save creates a manual-style "Workout" for the window (via the
@@ -18,7 +18,7 @@ struct AutoWorkoutCard: View {
     @EnvironmentObject var repo: Repository
 
     /// Whether the toggle is on. Read here too so the card disappears the instant it's switched off.
-    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectEnabled = false
+    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectEnabled = true
 
     /// The current suggestion, loaded in `.task`. nil → nothing to show.
     @State private var candidate: DetectedWorkout?

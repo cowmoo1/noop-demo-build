@@ -1527,12 +1527,12 @@ struct TodayView: View {
                 // The same full order/visibility registry as Liquid Today and Android. Every editor row maps
                 // to one real section here, so a change saved from the shared sheet immediately affects this
                 // reference implementation too.
+                // "Looks like a workout?" first: it is a question waiting for an answer. Renders only when
+                // the detector finds a recent unsaved, un-dismissed session.
+                AutoWorkoutCard()
                 ForEach(sectionOrder) { section in
                     todaySection(section)
                 }
-                // Opt-in "looks like a workout?" suggestion (default OFF). Renders only when the
-                // Settings toggle is on AND the detector finds a recent unsaved, un-dismissed window.
-                AutoWorkoutCard()
                 sourcesSection
             }
             #if os(iOS)

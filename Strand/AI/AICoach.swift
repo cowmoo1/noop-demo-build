@@ -1004,6 +1004,10 @@ final class AICoachEngine: ObservableObject {
         if !food.isEmpty { ctx += "\n\n" + food }
         let supps = Self.supplementLogBlock(SupplementStore.shared.state)
         if !supps.isEmpty { ctx += "\n\n" + supps }
+        if UserDefaults.standard.object(forKey: Self.journalKey) as? Bool ?? true {
+            let journal = Self.journalBlock(await repo.journalEntries(days: 4))
+            if !journal.isEmpty { ctx += "\n\n" + journal }
+        }
         if UserDefaults.standard.bool(forKey: Self.appleHealthKey) {
             let block = await appleHealthBlock()
             if !block.isEmpty { ctx += "\n\n" + block }
@@ -1060,6 +1064,28 @@ final class AICoachEngine: ObservableObject {
         }
         guard !lines.isEmpty else { return "" }
         return (["APPLE HEALTH, last 30 days (a separate source from the strap numbers above):"] + lines).joined(separator: "\n")
+    }
+
+    /// The "Share journal answers with Coach" switch in the journal. ON by default, and it only counts while
+    /// `dataConsent` is on, because `buildFullContext` is not reached without it.
+    static let journalKey = "coach.includeJournal"
+
+    /// The last few days of journal answers, newest day first. Answers only: the free-text notes someone
+    /// typed next to one are never sent.
+    static func journalBlock(_ entries: [JournalEntry], maxDays: Int = 4, maxPerDay: Int = 30) -> String {
+        let days = Dictionary(grouping: entries, by: \.day)
+        guard !days.isEmpty else { return "" }
+        var lines = ["JOURNAL, last \(maxDays) days (the athlete's own answers, newest first; anything not listed was not answered):"]
+        for day in days.keys.sorted(by: >).prefix(maxDays) {
+            // The imported and the native journal can both hold an answer to one question; the later row wins.
+            var answers: [String: String] = [:]
+            for e in days[day] ?? [] {
+                answers[e.question] = e.numericValue.map { String(format: "%g", $0) } ?? (e.answeredYes ? "yes" : "no")
+            }
+            let parts = answers.keys.sorted().prefix(maxPerDay).map { "\($0): \(answers[$0] ?? "")" }
+            lines.append("  \(day) " + parts.joined(separator: "; "))
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// The last 3 days of the food log: the user's own words plus any estimate.

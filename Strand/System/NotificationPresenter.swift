@@ -23,6 +23,9 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     /// root has wired it.
     var onCoachBriefTapped: (() -> Void)?
 
+    /// 12.2.9: the before-bed journal reminder was tapped; carries the journal day it asked about.
+    var onJournalReminderTapped: ((String) -> Void)?
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -31,16 +34,20 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .sound, .list])
     }
 
-    /// Handle a tap on a delivered notification. Only the scheduled morning-brief category (K5) routes
-    /// anywhere; every other notification (wind-down, smart-alarm, battery/illness) just opens the app
+    /// Handle a tap on a delivered notification. Only the scheduled morning brief (K5) and the journal
+    /// reminder route anywhere; every other notification (wind-down, smart-alarm, battery/illness) just opens the app
     /// to wherever it was, matching the pre-K5 behaviour.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if response.notification.request.content.categoryIdentifier == CoachBriefScheduler.notificationCategoryId {
+        let content = response.notification.request.content
+        if content.categoryIdentifier == CoachBriefScheduler.notificationCategoryId {
             onCoachBriefTapped?()
+        } else if content.categoryIdentifier == JournalReminders.notificationCategoryId,
+                  let day = content.userInfo[JournalReminders.dayInfoKey] as? String {
+            onJournalReminderTapped?(day)
         }
         completionHandler()
     }

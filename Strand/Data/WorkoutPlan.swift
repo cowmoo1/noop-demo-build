@@ -66,11 +66,20 @@ final class WorkoutPlanStore: ObservableObject {
 
     @Published private(set) var state: WorkoutPlanState { didSet { save() } }
 
+    /// Suggestions already accepted or declined, so a reply still on screen stops offering them, and the
+    /// declined ones in words for the Coach. Kept on this device; not part of a backup.
+    @Published private(set) var handled: [String]
+    @Published private(set) var declined: [String]
+    private static let handledKey = "workout.plan.handledSuggestions"
+    private static let declinedKey = "workout.plan.declinedSuggestions"
+
     private let d: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.d = defaults
         state = Self.load(from: defaults)
+        handled = defaults.stringArray(forKey: Self.handledKey) ?? []
+        declined = defaults.stringArray(forKey: Self.declinedKey) ?? []
     }
 
     func reload() { state = Self.load(from: d) }
@@ -109,6 +118,40 @@ final class WorkoutPlanStore: ObservableObject {
     func setCalendarEventId(_ eventId: String?, for id: UUID) {
         guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         state.sessions[i].calendarEventId = eventId
+    }
+
+    func move(_ id: UUID, to day: String, startMinute: Int? = nil) {
+        guard let i = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        var s = state.sessions[i]
+        s.day = day
+        if let startMinute { s.startMinute = startMinute }
+        state.sessions[i] = s
+    }
+
+    // MARK: Coach suggestions
+
+    func isHandled(_ s: CoachPlanSuggestion) -> Bool { handled.contains(s.id) }
+
+    /// Apply a suggestion. The caller removes a dropped session's calendar event.
+    func accept(_ s: CoachPlanSuggestion) {
+        switch s.change {
+        case .add(let session): addFromCoach([session])
+        case .move(let session, let day, let start): move(session.id, to: day, startMinute: start)
+        case .remove(let session): remove(session.id)
+        }
+        markHandled(s)
+    }
+
+    func decline(_ s: CoachPlanSuggestion) {
+        declined = Array((declined + [s.summary]).suffix(8))
+        d.set(declined, forKey: Self.declinedKey)
+        markHandled(s)
+    }
+
+    func markHandled(_ s: CoachPlanSuggestion) {
+        guard !handled.contains(s.id) else { return }
+        handled = Array((handled + [s.id]).suffix(200))
+        d.set(handled, forKey: Self.handledKey)
     }
 
     /// Whether a session with the same day and (folded) title is already planned.
@@ -248,7 +291,16 @@ final class WorkoutPlanStore: ObservableObject {
         plan above, ask about goals, event dates and which days and times they can train when you do not know, \
         and keep hard days away from low-recovery days. Whenever you propose concrete sessions, list each one \
         on its own line in exactly this form so the app can add it to their calendar: \
-        PLAN: YYYY-MM-DD | HH:MM | Title | minutes | short details
+        PLAN: YYYY-MM-DD | HH:MM | Title | minutes | short details \
+        To suggest rescheduling or dropping a session that is already in the plan, use its exact date and title: \
+        MOVE: YYYY-MM-DD | Title | new YYYY-MM-DD | HH:MM \
+        or REMOVE: YYYY-MM-DD | Title. \
+        Each line appears on their calendar as a suggestion they accept, change or decline; nothing is planned \
+        until they accept, so never say you have added, moved or removed something. Start each of these lines \
+        on a new line. Say in one sentence which of their numbers led to each change. Keep each 7-day block \
+        close to what they have really been doing unless they ask for more, and include easy days. If they have \
+        told you about a heart condition or another medical limit, do not set intensity or lifting limits \
+        yourself: keep suggestions easy to moderate and tell them to follow what their clinician has cleared.
         """
     }
 }

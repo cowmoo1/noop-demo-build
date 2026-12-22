@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.2.8"
+    static let currentVersion = "12.2.9"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,20 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.9",
+            title: "Plan with your Coach, a journal that reminds you, faster backups",
+            date: "December 2026",
+            items: [
+                "**Build your calendar with Coach.** Coach's suggestions now sit on the calendar. Add, change or turn down each one. Coach can also suggest moving or dropping a session, and nothing changes until you accept. Hold and drag a session to another day, or ask Coach about any day.",
+                "**See where your plan is heading.** A new card compares the next four weeks with what you have really been doing, and points out a big step up. Coach sees the same numbers.",
+                "**Journal reminders.** One when you first open NOOP in the morning, and a notification as you wind down for bed. Set your own times or turn either off, in the journal or in Settings.",
+                "**One journal for the day.** Supplements, meals and Coach are now in the journal. If you use Coach, your journal answers are shared with it, never your typed notes. The switch is in the journal.",
+                "**Workouts found automatically.** Detection was rebuilt and is on unless you turned it off. NOOP asks before saving a workout it found.",
+                "**Backups.** Written faster, with real progress, and they no longer wait forever on iCloud.",
+                "**Strap sync.** Less work per batch of history while catching up.",
+            ]
+        ),
         Release(
             version: "12.2.8",
             title: "Coach widget chat and simpler Google sign-in",

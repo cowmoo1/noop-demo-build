@@ -26,6 +26,9 @@ struct StrandApp: App {
         let router = NavRouter()
         _router = StateObject(wrappedValue: router)
         NotificationPresenter.shared.onCoachBriefTapped = { [weak router] in router?.openCoach() }
+        NotificationPresenter.shared.onJournalReminderTapped = { [weak router] day in
+            router?.openJournal(day: JournalReminderPlan.daysBack(day: day, now: Date(), key: Repository.localDayKey) ?? 0)
+        }
     }
 
     @StateObject private var model = AppModel()
@@ -77,7 +80,10 @@ struct StrandApp: App {
                 // Single-param form (not the two-param `{ _, phase in }`) — that overload needs macOS 14,
                 // this target is macOS 13.
                 .onChange(of: scenePhase) { phase in
-                    if phase == .active { model.ble.requestSync(.foreground) }
+                    if phase == .active {
+                        model.ble.requestSync(.foreground)
+                        JournalReminders.shared.becameActive(repo: model.repo)
+                    }
                 }
         }
         .windowStyle(.hiddenTitleBar)

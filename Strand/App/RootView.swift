@@ -202,6 +202,7 @@ struct RootView: View {
     @EnvironmentObject var router: NavRouter
     /// The liquid Today (default) vs the classic Today, same flag the iOS shell + Settings toggle read.
     @AppStorage("noop.liquidTodayEnabled") private var liquidTodayEnabled = true
+    @ObservedObject private var journalReminders = JournalReminders.shared
     /// The Coach master switch (`noop.coachEnabled`, shared by name with Android and iOS). Default ON.
     @AppStorage("noop.coachEnabled") private var coachEnabled = true
 
@@ -299,6 +300,15 @@ struct RootView: View {
             }
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.24), value: selection)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let day = journalReminders.morningOffer {
+                    JournalMorningBanner(day: day)
+                        .frame(maxWidth: 560)
+                        .padding(NoopMetrics.space4)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: journalReminders.morningOffer)
             .background(StrandPalette.surfaceBase.ignoresSafeArea())
         }
         .task {

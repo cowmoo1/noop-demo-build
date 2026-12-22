@@ -608,6 +608,8 @@ public final class BLEManager: NSObject, ObservableObject {
     private var strapNewestTs: Int?
     /// Fires if the strap goes silent mid-offload; re-armed on every frame during backfill.
     private var backfillTimeout: DispatchWorkItem?
+    /// When the last offload frame arrived; the idle watchdog measures from here.
+    private var backfillLastFrameAt: DispatchTime = .now()
     #if os(macOS)
     /// The App Nap exemption held while a strap link is up (see `init`), and the subscription driving it.
     private var linkActivity: NSObjectProtocol?
@@ -931,10 +933,17 @@ public final class BLEManager: NSObject, ObservableObject {
     private var unexpectedImuStopAt = Date.distantPast
     /// Ordered queue of frames awaiting drain through the serial Backfiller task.
     private var backfillFrameQueue: [[UInt8]] = []
+    /// Next frame of `backfillFrameQueue` to drain. Advancing an index instead of removing from the front
+    /// keeps a burst linear: every front removal moves all the frames still waiting.
+    private var backfillFrameHead = 0
     /// True while the drain task is running (prevents a second drain task from launching).
     private var backfillDraining = false
     /// Keep each main-actor drain slice small enough that SwiftUI can process input/paint between slices.
-    private static let backfillDrainBatchSize = 12
+    /// Data frames are only filed during the drain (their decode runs off the main actor), so a slice of
+    /// this size is well under a frame of screen time.
+    private static let backfillDrainBatchSize = 48
+    /// Drained frames kept at the front of the queue before they are released in one go.
+    private static let backfillQueueCompactAt = 512
 
     /// Records WHOOP 5/MG puffin frames to a JSON file for protocol mapping. Passive (read-only on the
     /// strap) and gated by the Settings → Experimental "Record puffin frames" toggle; a no-op for
@@ -2712,25 +2721,32 @@ public final class BLEManager: NSObject, ObservableObject {
     }
 
     private func drainBackfillFrames() async {
-        while !backfillFrameQueue.isEmpty {
-            let count = min(Self.backfillDrainBatchSize, backfillFrameQueue.count)
-            let batch = Array(backfillFrameQueue.prefix(count))
-            backfillFrameQueue.removeFirst(count)
-
-            for f in batch {
-                await backfiller?.ingest(f)
-                afterBackfillIngest()
-                if !backfilling {
-                    backfillFrameQueue.removeAll(keepingCapacity: true)
-                    break
-                }
+        var sinceYield = 0
+        // The queue can be cleared by a disconnect during any `await` below, so index and count are read
+        // fresh on every pass.
+        while backfillFrameHead < backfillFrameQueue.count {
+            let frame = backfillFrameQueue[backfillFrameHead]
+            backfillFrameHead += 1
+            if backfillFrameHead >= Self.backfillQueueCompactAt {
+                backfillFrameQueue.removeFirst(backfillFrameHead)
+                backfillFrameHead = 0
             }
-
-            if !backfillFrameQueue.isEmpty {
+            await backfiller?.ingest(frame)
+            afterBackfillIngest()
+            if !backfilling { break }
+            sinceYield += 1
+            if sinceYield >= Self.backfillDrainBatchSize {
+                sinceYield = 0
                 await Task.yield()
             }
         }
+        clearBackfillQueue()
         backfillDraining = false
+    }
+
+    private func clearBackfillQueue() {
+        backfillFrameQueue.removeAll(keepingCapacity: true)
+        backfillFrameHead = 0
     }
 
     /// Called after every Backfiller.ingest completes. If the Backfiller has consumed all
@@ -2764,15 +2780,28 @@ public final class BLEManager: NSObject, ObservableObject {
     /// airtime, so genuine offload frames can arrive in bursts with multi-second lulls between chunks
     /// — a short watchdog cut sessions short mid-drain. Longer = more records drained per session.
     static let backfillIdleTimeoutSeconds = 60
+    /// Runs for every offload frame, so it only stamps the time while a watchdog is pending. The pending one
+    /// re-arms itself for whatever idle time is left when it fires.
     private func armBackfillTimeout() {
-        backfillTimeout?.cancel()
+        backfillLastFrameAt = .now()
+        guard backfillTimeout == nil else { return }
+        scheduleBackfillWatchdog(at: backfillLastFrameAt + .seconds(BLEManager.backfillIdleTimeoutSeconds))
+    }
+
+    private func scheduleBackfillWatchdog(at deadline: DispatchTime) {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            self.backfillTimeout = nil
+            let due = self.backfillLastFrameAt + .seconds(BLEManager.backfillIdleTimeoutSeconds)
+            if due > .now() {
+                self.scheduleBackfillWatchdog(at: due)
+                return
+            }
             self.backfiller?.timeoutFired()
             self.exitBackfilling(reason: "timeout")
         }
         backfillTimeout = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(BLEManager.backfillIdleTimeoutSeconds), execute: item)
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: item)
     }
 
     /// Tear down the backfill session. Does NOT auto-start live HR: the periodic type-47 backfill
@@ -2832,7 +2861,7 @@ public final class BLEManager: NSObject, ObservableObject {
         lastOffloadFrameAt = Date()
         backfillTimeout?.cancel()
         backfillTimeout = nil
-        backfillFrameQueue.removeAll()
+        clearBackfillQueue()
         log("Backfill: session ended — reason=\(reason)"
             + BLEManager.sessionEndedOutcome(reason: reason,
                                              bankedRows: (backfiller?.sessionRowsPersisted ?? 0) > 0))
@@ -6495,7 +6524,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         state.sustainedEmptyOffload = false
         backfillTimeout?.cancel()
         backfillTimeout = nil
-        backfillFrameQueue.removeAll()
+        clearBackfillQueue()
         backfillDraining = false
         backfillTimer?.cancel()
         backfillTimer = nil

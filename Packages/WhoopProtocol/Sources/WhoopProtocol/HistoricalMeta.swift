@@ -45,3 +45,20 @@ public func classifyHistoricalMeta(_ p: ParsedFrame) -> HistoricalMeta {
         return .other
     }
 }
+
+/// Whether a raw offload frame could be a history marker (START / END / COMPLETE), judged on its packet
+/// type byte alone.
+///
+/// Almost every frame of an offload is a data record, and the sync used to decode each one completely on
+/// the main actor just to learn it was not a marker, then decode it again when its chunk was stored. Data
+/// records (47), events (48) and console output (50) can never classify as anything but `.other`, whatever
+/// their checksum says, so the caller may skip the decode for them. Every other type, and a frame too
+/// short to hold a type byte, still goes through `classifyHistoricalMeta`.
+public func mayBeHistoricalMeta(_ frame: [UInt8], family: DeviceFamily) -> Bool {
+    let typeIndex = family == .whoop5 ? 8 : 4
+    guard frame.count > typeIndex else { return true }
+    switch frame[typeIndex] {
+    case 47, 48, 50: return false
+    default: return true
+    }
+}

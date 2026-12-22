@@ -67,6 +67,15 @@ final class DetectedWorkoutReconciliationTests: XCTestCase {
 
         XCTAssertEqual(
             Repository.selectAutoDetectCandidate(
+                [older, newer], autoDismissedTokens: ["3060:3960"], detectedDismissedTokens: []),
+            older, "a dismissal must survive the edges moving by a minute")
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidate(
+                [older, newer], autoDismissedTokens: ["0:40000"], detectedDismissedTokens: []),
+            newer, "a dismissed day-long window must not hide a real session inside it")
+
+        XCTAssertEqual(
+            Repository.selectAutoDetectCandidate(
                 [older, newer],
                 autoDismissedTokens: [],
                 detectedDismissedTokens: ["2990:3910"]),
@@ -169,7 +178,7 @@ final class DetectedWorkoutReconciliationTests: XCTestCase {
             UserDefaults.standard.set(true, forKey: PuffinExperiment.autoDetectWorkoutsKey)
             let store = try await WhoopStore.inMemory()
             let start = Int(Date().timeIntervalSince1970) - 2 * 3_600
-            let hr = (0...(13 * 60)).map { HRSample(ts: start + $0, bpm: 120) }
+            let hr = (0...(13 * 60)).map { HRSample(ts: start + $0, bpm: 150) }
             _ = try await store.insert(Streams(hr: hr), deviceId: deviceId)
 
             let repo = Repository(deviceId: deviceId)

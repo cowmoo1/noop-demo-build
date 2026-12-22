@@ -19,7 +19,7 @@ struct SupplementLogView: View {
 
     @State private var editing: Supplement?
     @State private var adding = false
-    @State private var selectedDay: String = Repository.dayString(Date())
+    @State private var selectedDay: String
     /// CSV import (12.2.1): the macOS picker presentation, the busy flag and the last result line.
     #if os(macOS)
     @State private var showingCsvImporter = false
@@ -27,6 +27,11 @@ struct SupplementLogView: View {
     @State private var csvImporting = false
     @State private var csvSummary: String?
     @State private var csvFailed = false
+
+    /// - Parameter initialDay: the day to open on; today when nil.
+    init(initialDay: String? = nil) {
+        _selectedDay = State(initialValue: initialDay ?? Repository.dayString(Date()))
+    }
 
     var body: some View {
         NavigationStack {

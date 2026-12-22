@@ -368,6 +368,11 @@ final class Backfiller {
 
     /// Feed one raw BLE frame into the state machine. May trigger async store operations.
     func ingest(_ frame: [UInt8]) async {
+        // Data records are nearly the whole offload; do not decode each one here only to file it.
+        guard mayBeHistoricalMeta(frame, family: family) else {
+            if chunkOpen { chunk.append(frame) }
+            return
+        }
         switch classifyHistoricalMeta(parseFrame(frame, family: family)) {
         case .start:
             isBackfilling = true
@@ -634,10 +639,12 @@ final class Backfiller {
             let dev = ref.device, wall = ref.wall
             let oldest = sessionOldestUnix, newest = sessionNewestUnix
             let extractFn = extract   // keep the injected Extractor seam (tests override it); prod == extractHistoricalStreams
-            let d = await Task.detached(priority: .utility) { () -> DecodedChunk in
+            // The strap sends nothing more until this chunk is acknowledged, so the decode is on the
+            // critical path of the sync: `.utility` let the system park it behind other work.
+            let d = await Task.detached(priority: .userInitiated) { () -> DecodedChunk in
                 let parsed = frames.map { parseFrame($0, family: fam) }
                 let decoded = extractFn(parsed, dev, wall, fam, oldest, newest)
-                let rejected = rejectedHistoricalRecords(frames, family: fam)
+                let rejected = rejectedHistoricalRecords(frames, family: fam, parsed: parsed)
                 return DecodedChunk(parsed: parsed, decoded: decoded, rejected: rejected)
             }.value
             let parsed = d.parsed

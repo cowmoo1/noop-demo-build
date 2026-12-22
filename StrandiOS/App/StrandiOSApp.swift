@@ -84,6 +84,9 @@ struct StrandiOSApp: App {
         let router = NavRouter()
         _router = StateObject(wrappedValue: router)
         NotificationPresenter.shared.onCoachBriefTapped = { [weak router] in router?.openCoach() }
+        NotificationPresenter.shared.onJournalReminderTapped = { [weak router] day in
+            router?.openJournal(day: JournalReminderPlan.daysBack(day: day, now: Date(), key: Repository.localDayKey) ?? 0)
+        }
         let model = AppModel()
         _model = StateObject(wrappedValue: model)
         CoachBriefScheduler.register(generateBrief: { [weak coach = model.coach] in
@@ -358,6 +361,7 @@ struct StrandiOSApp: App {
             if phase == .active {
                 CoachBriefScheduler.activateIfEnabled { await model.coach.generateBrief() }
                 model.drainPendingIntents(router: router)
+                JournalReminders.shared.becameActive(repo: model.repo)
                 // Calendar sync follows the plan from launch, not from the first visit to a Coach page.
                 GoogleCalendarSync.shared.appBecameActive()
                 NoopCalendarSync.shared.startWatching(.shared)

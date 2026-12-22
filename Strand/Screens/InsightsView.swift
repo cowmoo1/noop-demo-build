@@ -245,6 +245,13 @@ struct InsightsView: View {
                                    dayOffset: $journalDayOffset,
                                    onAnswer: { answerJournal($0, $1) },
                                    onDayChanged: { Task { await loadDay() } })
+                    // The rest of the day's journal. Tomorrow has nothing taken or eaten yet.
+                    if journalDayOffset >= 0 {
+                        JournalSupplementsCard(day: selectedJournalDay)
+                        JournalMealsCard(day: selectedJournalDay)
+                        JournalCoachCard(day: selectedJournalDay)
+                    }
+                    journalReminderCard
                     // Mind, daily mood check-in + mood↔body correlations.
                     // Self-contained (owns its own load/state); sits with the
                     // journal card so the two daily-logging surfaces read as one
@@ -298,14 +305,33 @@ struct InsightsView: View {
             // #656: honour a day the Today journal widget deep-linked to (tapping a bar opens the journal
             // at THAT day). Consumed once on arrival, then cleared. Reload explicitly — setting the offset
             // here doesn't run the pill's onChanged, and the `.task` keys on the day-key, not the offset.
-            if let day = router.pendingJournalDayOffset {
-                journalDayOffset = day
-                router.pendingJournalDayOffset = nil
-                Task { await loadDay() }
-            }
+            openPendingJournalDay()
+            JournalReminders.shared.journalOpened()
         }
+        // A reminder can be opened while the journal is already on screen, when `onAppear` won't run again.
+        .onChangeCompat(of: router.pendingJournalDayOffset) { _ in openPendingJournalDay() }
         .onChangeCompat(of: scenePhase) { phase in
             if phase == .active { refreshCurrentDayKey() }
+        }
+    }
+
+    private func openPendingJournalDay() {
+        guard let day = router.pendingJournalDayOffset else { return }
+        journalDayOffset = day
+        router.pendingJournalDayOffset = nil
+        Task { await loadDay() }
+    }
+
+    private var journalReminderCard: some View {
+        NoopCard {
+            DisclosureGroup {
+                JournalReminderControls().padding(.top, NoopMetrics.space3)
+            } label: {
+                Label("Journal reminders", systemImage: "bell")
+                    .font(StrandFont.headline)
+                    .foregroundStyle(StrandPalette.textPrimary)
+            }
+            .tint(StrandPalette.accent)
         }
     }
 
@@ -485,6 +511,7 @@ struct InsightsView: View {
         journalEdits += 1
         // The parked snapshot predates this answer; `reloadJournal` parks a new one.
         repo.insightsCache = nil
+        if answer != nil { JournalReminders.shared.answerSaved(day: day) }
         let repo = self.repo
         let previous = journalWrite
         journalWrite = Task {

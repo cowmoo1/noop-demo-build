@@ -13,6 +13,7 @@ struct BackupSyncView: View {
     @State private var lastMs = FolderBackup.lastBackupMs
     @State private var keep = FolderBackup.keepCount
     @State private var busy = false
+    @ObservedObject private var progress = BackupProgress.shared
 
     // Result alert (backup outcome / restore outcome).
     @State private var alertTitle = ""
@@ -157,9 +158,10 @@ struct BackupSyncView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                NoopButton(busy ? "Working…" : "Back up now",
+                BackupProgressRow()
+                NoopButton(progress.isRunning ? "Backing up…" : "Back up now",
                            systemImage: "icloud.and.arrow.up", kind: .primary, fullWidth: true) { backupNow() }
-                    .disabled(folderLabel == nil || busy)
+                    .disabled(folderLabel == nil || busy || progress.isRunning)
             }
         }
     }
@@ -175,8 +177,12 @@ struct BackupSyncView: View {
                 NoopButton("Restore from a backup…", systemImage: "arrow.uturn.backward", kind: .secondary) {
                     openRestorePicker()
                 }
-                .disabled(folderLabel == nil || busy)
+                .disabled(folderLabel == nil || busy || progress.isRunning)
             }
+        }
+        // A backup started elsewhere (the daily catch-up) also moves "Last backup".
+        .onChangeCompat(of: progress.isRunning) { running in
+            if !running { lastMs = FolderBackup.lastBackupMs }
         }
     }
 
@@ -232,13 +238,17 @@ struct BackupSyncView: View {
         busy = true
         Task {
             defer { busy = false }   // any exit, incl. cancellation — see chooseFolder
-            let ok = await FolderBackup.backupNow(checkpoint: { await model.repo.checkpointForBackup() })
+            let outcome = await FolderBackup.backupNow(checkpoint: { await model.repo.checkpointForBackup() })
             await MainActor.run {
                 lastMs = FolderBackup.lastBackupMs
-                alertTitle = ok ? String(localized: "Backed up") : String(localized: "Backup problem")
-                alertMessage = ok
-                    ? String(localized: "Saved a backup to your folder.")
-                    : String(localized: "Backup failed - re-pick the folder and try again.")
+                switch outcome {
+                case .saved:
+                    alertTitle = String(localized: "Backed up")
+                    alertMessage = String(localized: "Saved a backup to your folder.")
+                case .failed(let reason):
+                    alertTitle = String(localized: "Backup problem")
+                    alertMessage = reason
+                }
                 showAlert = true
             }
         }

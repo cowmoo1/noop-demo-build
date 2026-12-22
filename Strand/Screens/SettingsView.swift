@@ -157,7 +157,7 @@ struct SettingsView: View {
     /// Opt-in "Auto-detect workouts" (default OFF). When ON, Today scans the last day or two of HR for a
     /// sustained-elevated window and offers — via a single dismissible card — to save it as a workout.
     /// Nothing is ever created automatically. Mirrors the Android `NoopPrefs.KEY_AUTO_DETECT_WORKOUTS`.
-    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectWorkoutsEnabled = false
+    @AppStorage(PuffinExperiment.autoDetectWorkoutsKey) private var autoDetectWorkoutsEnabled = true
 
     /// "Journal reminder" (#627, default ON). When ON, Today shows the persistent journal widget
     /// (last-7-days strip + tap-through). Mirrors the Android `NoopPrefs.KEY_JOURNAL_REMINDER_ENABLED`.
@@ -1720,7 +1720,7 @@ struct SettingsView: View {
                 rowDivider
 
                 Toggle(isOn: $journalReminderEnabled) {
-                    Text("Journal reminder")
+                    Text("Journal card on Today")
                         .font(StrandFont.subhead)
                         .foregroundStyle(StrandPalette.textPrimary)
                 }
@@ -1732,6 +1732,10 @@ struct SettingsView: View {
                     .font(StrandFont.caption)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                rowDivider
+
+                JournalReminderControls()
 
                 rowDivider
 
@@ -2184,14 +2188,8 @@ struct SettingsView: View {
                     .disabled(backupBusy)
                 }
 
-                if backupBusy {
-                    HStack(spacing: NoopMetrics.space2) {
-                        ProgressView().controlSize(.small)
-                        Text("Working…")
-                            .font(StrandFont.footnote)
-                            .foregroundStyle(StrandPalette.textSecondary)
-                    }
-                }
+                // Shows the running backup's percentage, or a plain spinner for an import or CSV export.
+                BackupProgressRow(otherWork: backupBusy)
 
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "info.circle.fill")
