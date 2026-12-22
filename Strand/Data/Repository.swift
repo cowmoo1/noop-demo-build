@@ -2815,6 +2815,7 @@ final class Repository: ObservableObject {
     /// windows of 1 Hz samples). It returns the same sessions, for callers that only need sport and time.
     func workoutRows(days: Int = 4000, reconcileHr: Bool = true) async -> [WorkoutRow] {
         guard let store = await ensureStore() else { return [] }
+        let perfStart = Date().timeIntervalSince1970
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
         // UNION every registered WHOOP + canonical (and computed siblings) so workouts banked before a
@@ -2848,8 +2849,11 @@ final class Repository: ObservableObject {
             deduped = WorkoutSource.dedupCrossSource(filtered)
         }
         let visible = deduped.sorted { $0.startTs > $1.startTs }
+        emitWorkouts("perf: workoutRows list days=\(days) rows=\(visible.count) ms=\(Int((Date().timeIntervalSince1970 - perfStart) * 1000))")
         guard reconcileHr else { return visible }
-        return await reconcileWorkoutHrWithTrace(visible, store: store)
+        let reconciled = await reconcileWorkoutHrWithTrace(visible, store: store)
+        emitWorkouts("perf: workoutRows total ms=\(Int((Date().timeIntervalSince1970 - perfStart) * 1000))")
+        return reconciled
     }
 
     /// DISPLAY-ONLY: reconcile each workout's shown Avg/Max HR with the strap trace that actually drives
@@ -2869,6 +2873,9 @@ final class Repository: ObservableObject {
     /// HR reads so a huge history can't jank first paint. NEVER persisted , a read-time projection of the
     /// trace (the workout PK upsert would wipe it anyway), recomputed on every load so display == graph
     /// == zones == effort by construction. Kotlin twin: `WhoopRepository.fillWorkoutHrFromStrap`.
+    /// 12.2.7: reconciled Avg/Max/Effort per finished workout window (in-memory, per launch).
+    private var workoutReconcileCache: [String: (avg: Int, peak: Int, strain: Double?)] = [:]
+
     private func reconcileWorkoutHrWithTrace(_ rows: [WorkoutRow], store: WhoopStore,
                                              minSamples: Int = 60, cap: Int = 300) async -> [WorkoutRow] {
         // #833 (on-open freeze): this used to run a SEQUENTIAL per-row loop, each awaiting one
@@ -2883,6 +2890,8 @@ final class Repository: ObservableObject {
         // path materialises no rows at all and there is nothing left to reduce off-main — which retired the
         // `reduceWorkoutHr` helper this comment used to describe. Rows are read only for a strain fill.
         let readChunk = 8
+        let t0 = Date().timeIntervalSince1970
+        var cacheHits = 0
 
         // Phase 1 , resolve eligibility + spend the `cap` budget in ORIGINAL row order, exactly as the old
         // sequential loop did. Only these indices get a trace read; everything else passes through verbatim.
@@ -2912,8 +2921,19 @@ final class Repository: ObservableObject {
         // backfill strain off the main actor. nil ⇒ no fill, and the strain slot always comes back nil.
         let strainProfile = self.strainProfile
         var reduced: [Int: (avg: Int, peak: Int, strain: Double?)] = [:]
-        for chunkStart in stride(from: 0, to: eligibleIndices.count, by: readChunk) {
-            let chunk = eligibleIndices[chunkStart..<min(chunkStart + readChunk, eligibleIndices.count)]
+        // 12.2.7: a finished workout's reconciled numbers never change, so reuse them instead of re-reading
+        // its HR window on every open. Windows ending in the last day are never cached (data may still be arriving).
+        let cacheCutoff = Int(Date().timeIntervalSince1970) - 86_400
+        let hrMaxKey = strainProfile.map { Int($0.hrMax) } ?? 0
+        func cacheKey(_ r: WorkoutRow) -> String { "\(r.source)|\(r.startTs)|\(r.endTs)|\(r.strain == nil)|\(hrMaxKey)" }
+        var pendingIndices: [Int] = []
+        for idx in eligibleIndices {
+            if rows[idx].endTs < cacheCutoff, let hit = workoutReconcileCache[cacheKey(rows[idx])] {
+                reduced[idx] = hit; cacheHits += 1
+            } else { pendingIndices.append(idx) }
+        }
+        for chunkStart in stride(from: 0, to: pendingIndices.count, by: readChunk) {
+            let chunk = pendingIndices[chunkStart..<min(chunkStart + readChunk, pendingIndices.count)]
             await withTaskGroup(of: (index: Int, avg: Int, peak: Int, strain: Double?)?.self) { group in
                 for idx in chunk {
                     let startTs = rows[idx].startTs
@@ -2953,7 +2973,7 @@ final class Repository: ObservableObject {
                         if wantStrain, let p = strainProfile {
                             let samples = (try? await store.hrSamples(deviceId: hrIds[0],
                                                                       from: startTs, to: endTs,
-                                                                      limit: 8000)) ?? []
+                                                                      limit: 100_000)) ?? []
                             strain = StrainScorer.strain(samples, maxHR: p.hrMax,
                                                 method: PuffinExperiment.effortMethod, sex: p.sex)
                         } else {
@@ -2963,10 +2983,16 @@ final class Repository: ObservableObject {
                     }
                 }
                 for await result in group {
-                    if let r = result { reduced[r.index] = (avg: r.avg, peak: r.peak, strain: r.strain) }
+                    if let r = result {
+                        reduced[r.index] = (avg: r.avg, peak: r.peak, strain: r.strain)
+                        if rows[r.index].endTs < cacheCutoff {
+                            workoutReconcileCache[cacheKey(rows[r.index])] = (avg: r.avg, peak: r.peak, strain: r.strain)
+                        }
+                    }
                 }
             }
         }
+        emitWorkouts("perf: reconcileWorkoutHr rows=\(rows.count) eligible=\(eligibleIndices.count) cacheHits=\(cacheHits) read=\(pendingIndices.count) ms=\(Int((Date().timeIntervalSince1970 - t0) * 1000))")
 
         // Phase 3 , reassemble in ORIGINAL order. For an eligible row that cleared `minSamples` apply the
         // off-main reduction (strap-native → trace IS the source: override avg + max; imported → fill avg,
@@ -3398,7 +3424,9 @@ final class Repository: ObservableObject {
         guard to > from else { return nil }
         let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId,
                                           importedIds: importedReadIds)
-        let samples = await hrSamples(deviceIds: ids, from: from, to: to)
+        // 12.2.7: the default 8000-row cap cut a workout longer than ~2h13m off at the end, so its zones
+        // described only the start. 100k rows covers ~27 h at 1 Hz.
+        let samples = await hrSamples(deviceIds: ids, from: from, to: to, limit: 100_000)
         guard !samples.isEmpty else { return nil }
         let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
         let minutes = tiz.seconds.map { $0 / 60.0 }

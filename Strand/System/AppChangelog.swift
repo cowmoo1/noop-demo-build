@@ -29,6 +29,17 @@ enum AppChangelog {
             ]
         ),
         Release(
+            version: "12.2.7",
+            title: "Faster workouts",
+            date: "December 2026",
+            items: [
+                "**Long workouts.** Zone minutes and Effort now use the whole workout. Workouts over about 2 hours 13 minutes were only scored from their start before.",
+                "**Faster reopening.** Workouts older than a day remember their average heart rate, peak and Effort, so they are not recalculated every time you open the list.",
+                "**Recovery Trend loads quicker.** It reads several workouts at a time instead of one by one.",
+                "**Coach widget.** Chat bubbles with paging, and a simpler Google Calendar sign-in.",
+            ]
+        ),
+        Release(
             version: "12.2.6",
             title: "Coach gets its own page",
             date: "December 2026",

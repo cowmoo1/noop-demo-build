@@ -116,6 +116,7 @@ struct WorkoutDetailView: View {
 
         // HR curve over the exact session window — a finer bucket than the 24h chart so a short run
         // still reads as a curve, not a handful of points.
+        let perfStart = Date().timeIntervalSince1970
         let buckets = await repo.workoutHrBuckets(from: row.startTs, to: row.endTs, source: row.source)
         let points = buckets.map { TrendPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm) }
 
@@ -157,6 +158,7 @@ struct WorkoutDetailView: View {
             }
         }
 
+        repo.workoutsLog?("perf: WorkoutDetail.load durS=\(row.endTs - row.startTs) ms=\(Int((Date().timeIntervalSince1970 - perfStart) * 1000))")
         await MainActor.run {
             self.route = routePoints
             self.hrPoints = points

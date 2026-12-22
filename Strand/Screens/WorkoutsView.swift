@@ -342,13 +342,26 @@ struct WorkoutsView: View {
     private func loadRecoveryTrend(rows: [WorkoutRow]) async {
         guard !usesPreviewRows else { recoveryTrend = []; return }
         var built: [WorkoutRecoveryTrendPoint] = []
-        for row in rows {
+        // 12.2.7: read in small concurrent chunks (order kept) instead of one workout at a time.
+        let maxHR = Double(profile.hrMax)
+        let chunk = 6
+        for start in stride(from: 0, to: rows.count, by: chunk) {
             if Task.isCancelled { return }
-            if let result = await repo.workoutHeartRateRecovery(
-                from: row.startTs, to: row.endTs, maxHR: Double(profile.hrMax),
-                source: row.source) {
-                built.append(WorkoutRecoveryTrendPoint(startTs: row.startTs, result: result))
+            let slice = Array(rows[start..<min(start + chunk, rows.count)])
+            var found: [Int: WorkoutRecoveryTrendPoint] = [:]
+            await withTaskGroup(of: (Int, WorkoutRecoveryTrendPoint?).self) { group in
+                for (i, row) in slice.enumerated() {
+                    group.addTask { [repo] in
+                        if let result = await repo.workoutHeartRateRecovery(
+                            from: row.startTs, to: row.endTs, maxHR: maxHR, source: row.source) {
+                            return (i, WorkoutRecoveryTrendPoint(startTs: row.startTs, result: result))
+                        }
+                        return (i, nil)
+                    }
+                }
+                for await (i, pt) in group { if let pt { found[i] = pt } }
             }
+            for i in slice.indices { if let pt = found[i] { built.append(pt) } }
         }
         guard !Task.isCancelled else { return }
         recoveryTrend = built
