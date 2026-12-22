@@ -1072,7 +1072,7 @@ final class AICoachEngine: ObservableObject {
 
     /// The last few days of journal answers, newest day first. Answers only: the free-text notes someone
     /// typed next to one are never sent.
-    static func journalBlock(_ entries: [JournalEntry], maxDays: Int = 4, maxPerDay: Int = 30) -> String {
+    nonisolated static func journalBlock(_ entries: [JournalEntry], maxDays: Int = 4, maxPerDay: Int = 30) -> String {
         let days = Dictionary(grouping: entries, by: \.day)
         guard !days.isEmpty else { return "" }
         var lines = ["JOURNAL, last \(maxDays) days (the athlete's own answers, newest first; anything not listed was not answered):"]
