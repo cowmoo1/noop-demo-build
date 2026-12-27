@@ -64,6 +64,21 @@ class AutoWorkoutSessionsTest {
         assertTrue(trace.any { it.endsWith("offered") })
     }
 
+    @Test fun longestMissingHeartRate() {
+        fun minutes(a: Int, n: Int): List<Long> = (a until a + n).map { t0 + it * 60L }
+        fun gap(m: List<Long>): Pair<Long, Long>? =
+            AutoWorkoutSessions.longestMissingHeartRate(m, t0, t0 + 600 * 60L)
+                ?.let { (it.first - t0) / 60L to (it.second - t0) / 60L }
+        assertEquals(null, gap(minutes(0, 600)))
+        assertEquals(0L to 600L, gap(emptyList()))
+        assertEquals(200L to 300L, gap(minutes(0, 200) + minutes(300, 300)))
+        assertEquals(null, gap(minutes(0, 200) + minutes(259, 341)))
+        assertEquals(200L to 260L, gap(minutes(0, 200) + minutes(260, 340)))
+        assertEquals(200L to 300L, gap(minutes(0, 200) + minutes(240, 11) + minutes(300, 300)))
+        assertEquals(null, gap(minutes(0, 200) + minutes(240, 12) + minutes(300, 300)))
+        assertEquals(500L to 600L, gap(minutes(0, 500)))
+    }
+
     @Test fun badMaximumFallsBackAndEmptyInputIsEmpty() {
         assertEquals(AutoWorkoutSessions.gates(45, null).second, AutoWorkoutSessions.gates(45, 50).second, 0.0)
         assertTrue(detect(emptyList()).isEmpty())

@@ -2264,6 +2264,7 @@
     <string name="today_not_connected">Nicht verbunden</string>
     <string name="today_should_you_push">Solltest du heute Gas geben?</string>
     <string name="today_training_read_explanation">Eine Trainingseinschätzung, unabhängig von deinem Charge-Wert.</string>
+    <string name="today_auto_workout_missing_hr">Heute fehlt die Herzfrequenz für %1$s–%2$s, daher kann NOOP dort kein Training erkennen. Nach jeder Synchronisierung des Bands wird erneut geprüft.</string>
     <string name="today_auto_workout_prompt_today">Sieht nach einem Training gegen %1$s–%2$s aus (Ø HF %3$d, %4$d Min.). Speichern?</string>
     <string name="today_auto_workout_prompt_yesterday">Sieht nach einem Training gestern gegen %1$s–%2$s aus (Ø HF %3$d, %4$d Min.). Speichern?</string>
     <string name="today_auto_workout_prompt_date">Sieht nach einem Training am %1$s gegen %2$s–%3$s aus (Ø HF %4$d, %5$d Min.). Speichern?</string>

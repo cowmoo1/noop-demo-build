@@ -2316,6 +2316,7 @@
     <string name="today_not_connected">Non connesso</string>
     <string name="today_should_you_push">Dovresti spingere oggi?</string>
     <string name="today_training_read_explanation">Una lettura per l\'allenamento, separata dal tuo punteggio di Carica.</string>
+    <string name="today_auto_workout_missing_hr">Oggi manca la frequenza cardiaca per %1$s–%2$s, quindi NOOP non può rilevare un allenamento in quell’intervallo. Ricontrolla dopo ogni sincronizzazione del cinturino.</string>
     <string name="today_auto_workout_prompt_today">Sembra un allenamento intorno alle %1$s–%2$s (FC media %3$d, %4$d min). Vuoi salvarlo?</string>
     <string name="today_auto_workout_prompt_yesterday">Sembra un allenamento ieri intorno alle %1$s–%2$s (FC media %3$d, %4$d min). Vuoi salvarlo?</string>
     <string name="today_auto_workout_prompt_date">Sembra un allenamento il %1$s intorno alle %2$s–%3$s (FC media %4$d, %5$d min). Vuoi salvarlo?</string>

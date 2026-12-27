@@ -210,6 +210,11 @@ final class Repository: ObservableObject {
     @Published private(set) var hydrationSeq = 0
     func noteHydrationChanged() { hydrationSeq += 1 }
 
+    /// Fires when a history sync ends, however it ended. `refreshSeq` moves only when a daily figure changed,
+    /// so heart rate can land without it. Deliberately not `@Published`: only the workout card listens, and
+    /// every other screen watching this object should not redraw for it.
+    let historySyncEnded = PassthroughSubject<Void, Never>()
+
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
     /// signal to reload their sensitive local history without forcing a full strap-data refresh.
     @Published private(set) var cycleTrackingSeq = 0
@@ -3328,7 +3333,9 @@ final class Repository: ObservableObject {
         let restingBpm = days.last(where: { $0.restingHr != nil })?.restingHr
 
         // Exclude every already-saved workout window (any source , strap, manual, imported, detected).
-        let saved = await workoutRows()
+        // Only the times matter here, so skip re-deriving every workout's heart rate: that is slow, and the
+        // app is often open for only a few seconds.
+        let saved = await workoutRows(reconcileHr: false)
         let savedSpans = saved.map { SavedWorkoutSpan(startSec: $0.startTs, endSec: $0.endTs) }
 
         let maxHR = strainProfile.map { Int($0.hrMax) }
@@ -3363,10 +3370,26 @@ final class Repository: ObservableObject {
                                                    savedSpans: savedSpans, now: now)
             }.value
         }
-        return Self.selectAutoDetectCandidate(
+        let chosen = Self.selectAutoDetectCandidate(
             candidates,
             autoDismissedTokens: autoDetectDismissedSpans,
             detectedDismissedTokens: dismissedDetectedSpans)
+        // Always logged, test mode or not: without it an export cannot tell "never looked" from "found nothing".
+        workoutsLog?("autoDetect scan hr=\(hr.count) found=\(candidates.count) "
+            + (chosen.map { "offered=\($0.startSec)-\($0.endSec)" } ?? "offered=none"))
+        return chosen
+    }
+
+    /// Today's longest stretch without usable strap heart rate, where a workout could not have been found.
+    /// nil when detection is off, nothing is missing for long, or there has been no strap heart rate for two
+    /// days (not a gap: no strap is in use).
+    func missingHeartRateToday() async -> (start: Int, end: Int)? {
+        guard PuffinExperiment.autoDetectWorkoutsEnabled else { return nil }
+        let now = Int(Date().timeIntervalSince1970)
+        let minutes = await hrBuckets(from: now - 2 * 86_400, to: now, bucketSeconds: 60).map(\.ts)
+        guard !minutes.isEmpty else { return nil }
+        let midnight = Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
+        return AutoWorkoutDetector.longestMissingHeartRate(minutes: minutes, from: midnight, to: now)
     }
 
     /// SAVE a suggested window as a manual-style "Workout" (generic sport , we don't claim a sport we

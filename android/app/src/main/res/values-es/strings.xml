@@ -2251,6 +2251,7 @@
     <string name="today_not_connected">Sin conexión</string>
     <string name="today_should_you_push">¿Deberías exigirte hoy?</string>
     <string name="today_training_read_explanation">Una valoración de entrenamiento, independiente de tu puntuación de Carga.</string>
+    <string name="today_auto_workout_missing_hr">Hoy falta la frecuencia cardíaca de %1$s–%2$s, así que NOOP no puede detectar un entrenamiento en ese tramo. Vuelve a comprobarlo tras cada sincronización de la pulsera.</string>
     <string name="today_auto_workout_prompt_today">Parece que entrenaste entre las %1$s y las %2$s (FC media %3$d, %4$d min). ¿Guardarlo?</string>
     <string name="today_auto_workout_prompt_yesterday">Parece que entrenaste ayer entre las %1$s y las %2$s (FC media %3$d, %4$d min). ¿Guardarlo?</string>
     <string name="today_auto_workout_prompt_date">Parece que entrenaste el %1$s entre las %2$s y las %3$s (FC media %4$d, %5$d min). ¿Guardarlo?</string>

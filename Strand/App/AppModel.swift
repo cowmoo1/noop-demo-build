@@ -434,6 +434,15 @@ final class AppModel: ObservableObject {
                 Task { [weak self] in await self?.refreshAfterCompletedBackfill() }
             }
             .store(in: &hrCancellables)
+        // The workout card looks again whenever a sync ends. Not `lastSyncedAt`: that is stamped only by a
+        // sync that finished, and one that timed out part-way has still saved heart rate.
+        live.$backfilling
+            .dropFirst()
+            .removeDuplicates()
+            .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
+            .filter { !$0 }
+            .sink { [weak self] _ in self?.repo.historySyncEnded.send() }
+            .store(in: &hrCancellables)
 
         moments = (UserDefaults.standard.array(forKey: "moments") as? [Double] ?? [])
             .map { Date(timeIntervalSince1970: $0) }

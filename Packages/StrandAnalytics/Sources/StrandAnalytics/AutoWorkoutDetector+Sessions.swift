@@ -36,6 +36,36 @@ extension AutoWorkoutDetector {
     public static let settleS = 10 * 60
     /// Maximum heart rate when the caller has none.
     public static let defaultMaxHR = 190
+    /// Missing heart rate shorter than this is not worth telling anyone about.
+    public static let minMissingMinutes = 60
+
+    /// The longest stretch of `from..<to` with too little heart rate for a session to be found in it, or nil
+    /// when none lasts `minMissingMinutes`. Lets the card say "couldn't look" instead of showing nothing,
+    /// which reads as "looked, and there was no workout".
+    ///
+    /// Recorded minutes are joined over the same gaps a session is, and a recorded stretch shorter than the
+    /// shortest session counts as missing: a few stray minutes cannot hold a workout.
+    ///
+    /// - Parameter minutes: start (unix seconds) of each minute that has any heart rate, in any order.
+    public static func longestMissingHeartRate(minutes: [Int], from: Int, to: Int) -> (start: Int, end: Int)? {
+        var recorded: [(start: Int, end: Int)] = []
+        for minute in minutes.sorted() where minute + 60 > from && minute < to {
+            if let last = recorded.last, minute - last.end <= maxGapMinutes * 60 {
+                recorded[recorded.count - 1].end = max(last.end, minute + 60)
+            } else {
+                recorded.append((minute, minute + 60))
+            }
+        }
+        var best: (start: Int, end: Int)?
+        var cursor = from
+        let usable = recorded.filter { Double($0.end - $0.start) >= minSustainedMin * 60 }
+        for next in usable + [(start: to, end: to)] {
+            if next.start - cursor > (best.map { $0.end - $0.start } ?? 0) { best = (cursor, next.start) }
+            cursor = max(cursor, next.end)
+        }
+        guard let best, best.end - best.start >= minMissingMinutes * 60 else { return nil }
+        return best
+    }
 
     /// One stretch the session rule looked at, and what became of it.
     struct SessionReview: Equatable {

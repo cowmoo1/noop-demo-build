@@ -158,6 +158,9 @@ jobs:
             sleep 12
             xcrun simctl io "$DEV" screenshot "shots/$name.png"; }
           shot warmup --demo-screen widget
+          # Twice: the first launch stores the sample workout, the second starts with it already there.
+          shot warmup-workout --demo-tab 0 --demo-unsaved-workout
+          shot 0-workout-card --demo-tab 0
           shot 1-more --demo-tab 4 -more.expandedSections App
           shot 2-coach-top --demo-screen coachsettings
           shot 3-coach-middle --demo-screen coachsettingsmiddle

@@ -67,6 +67,23 @@ final class AutoWorkoutSessionsTests: XCTestCase {
         XCTAssertTrue(trace.contains { $0.hasSuffix("offered") })
     }
 
+    func testLongestMissingHeartRate() {
+        func minutes(_ a: Int, _ n: Int) -> [Int] { (a..<(a + n)).map { t0 + $0 * 60 } }
+        func gap(_ m: [Int]) -> [Int]? {
+            AutoWorkoutDetector.longestMissingHeartRate(minutes: m, from: t0, to: t0 + 600 * 60)
+                .map { [($0.start - t0) / 60, ($0.end - t0) / 60] }
+        }
+        XCTAssertNil(gap(minutes(0, 600)))
+        XCTAssertEqual(gap([]), [0, 600])
+        XCTAssertEqual(gap(minutes(0, 200) + minutes(300, 300)), [200, 300])
+        XCTAssertNil(gap(minutes(0, 200) + minutes(259, 341)))            // 59 minutes
+        XCTAssertEqual(gap(minutes(0, 200) + minutes(260, 340)), [200, 260])
+        // Eleven stray minutes cannot hold a session; twelve can.
+        XCTAssertEqual(gap(minutes(0, 200) + minutes(240, 11) + minutes(300, 300)), [200, 300])
+        XCTAssertNil(gap(minutes(0, 200) + minutes(240, 12) + minutes(300, 300)))
+        XCTAssertEqual(gap(minutes(0, 500)), [500, 600])                  // still missing now
+    }
+
     func testABadMaximumFallsBackAndEmptyInputIsEmpty() {
         let bad = AutoWorkoutDetector.sessionGates(restingBpm: 45, maxHR: 50)
         let none = AutoWorkoutDetector.sessionGates(restingBpm: 45, maxHR: nil)

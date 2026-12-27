@@ -30,7 +30,7 @@ struct JournalReminderCard: View {
     private static let stripDays = 7
 
     var body: some View {
-        Group {
+        AlwaysMounted {
             if reminderEnabled, let logged = loggedDays {
                 card(logged)
             }

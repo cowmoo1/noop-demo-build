@@ -544,6 +544,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val lastHistorySyncAt: StateFlow<Long?> = live
         .map { it.lastSyncAt }
         .stateIn(viewModelScope, SharingStarted.Eagerly, live.value.lastSyncAt)
+    /** Whether a history sync is running, without the per-heartbeat updates. Its falling edge also covers a
+     *  sync that timed out part-way, which saves heart rate but never stamps [lastHistorySyncAt]. */
+    val historySyncing: StateFlow<Boolean> = live
+        .map { it.backfilling }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, live.value.backfilling)
 
     /**
      * Which strap the user is pairing — drives the scan filter in [connect].

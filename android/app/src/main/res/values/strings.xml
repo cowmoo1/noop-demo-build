@@ -2372,6 +2372,7 @@
     <string name="today_not_connected">Not connected</string>
     <string name="today_should_you_push">Should you push today?</string>
     <string name="today_training_read_explanation">A training read, separate from your Charge score.</string>
+    <string name="today_auto_workout_missing_hr">No heart rate for %1$s–%2$s today, so NOOP can’t spot a workout then. It checks again after each strap sync.</string>
     <string name="today_auto_workout_prompt_today">Looks like a workout around %1$s–%2$s (avg HR %3$d, %4$d min). Save it?</string>
     <string name="today_auto_workout_prompt_yesterday">Looks like a workout yesterday around %1$s–%2$s (avg HR %3$d, %4$d min). Save it?</string>
     <string name="today_auto_workout_prompt_date">Looks like a workout on %1$s around %2$s–%3$s (avg HR %4$d, %5$d min). Save it?</string>

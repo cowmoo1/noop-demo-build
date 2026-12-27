@@ -2249,6 +2249,7 @@
     <string name="today_not_connected">Brak połączenia</string>
     <string name="today_should_you_push">Czy dziś warto dać z siebie więcej?</string>
     <string name="today_training_read_explanation">Ocena treningowa niezależna od wyniku Energii.</string>
+    <string name="today_auto_workout_missing_hr">Brak dziś tętna dla %1$s–%2$s, więc NOOP nie może wykryć wtedy treningu. Sprawdza ponownie po każdej synchronizacji opaski.</string>
     <string name="today_auto_workout_prompt_today">Wygląda na trening około %1$s–%2$s (śr. tętno %3$d, %4$d min). Zapisać?</string>
     <string name="today_auto_workout_prompt_yesterday">Wygląda na wczorajszy trening około %1$s–%2$s (śr. tętno %3$d, %4$d min). Zapisać?</string>
     <string name="today_auto_workout_prompt_date">Wygląda na trening %1$s około %2$s–%3$s (śr. tętno %4$d, %5$d min). Zapisać?</string>

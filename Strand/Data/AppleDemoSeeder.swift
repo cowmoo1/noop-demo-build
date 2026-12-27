@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import WhoopProtocol
 import WhoopStore
 
 // MARK: - DEBUG-only demo seed (Apple parity with Android's DemoSeeder)
@@ -41,6 +42,7 @@ enum AppleDemoSeeder {
     static func seedIfRequested(into store: WhoopStore) async {
         guard requested else { return }
         seedDemoDeviceIfNeeded(into: store)
+        await seedUnsavedWorkoutIfRequested(into: store)
         let existing = (try? await store.dailyMetrics(deviceId: whoop, from: "0000-00-00", to: "9999-99-99")) ?? []
         guard existing.isEmpty else { return }
         do { try await seed(into: store) }
@@ -62,6 +64,19 @@ enum AppleDemoSeeder {
             sourceKind: .liveBLE, capabilities: [.hr, .hrv], status: .paired,
             addedAt: now - 86_400, lastSeenAt: now - 3_600)
         try? registry.add(polar)
+    }
+
+    /// `--demo-unsaved-workout`: three hours of made-up heart rate holding one 45-minute session that is not
+    /// saved, so the workout suggestion card has something to offer. Ended 40 minutes ago.
+    private static func seedUnsavedWorkoutIfRequested(into store: WhoopStore) async {
+        guard CommandLine.arguments.contains("--demo-unsaved-workout") else { return }
+        let now = Int(Date().timeIntervalSince1970)
+        var streams = Streams()
+        streams.hr = stride(from: now - 180 * 60, to: now, by: 5).map { ts in
+            let minutesAgo = (now - ts) / 60
+            return HRSample(ts: ts, bpm: (40..<85).contains(minutesAgo) ? 155 : 66)
+        }
+        try? await store.insert(streams, deviceId: whoop)
     }
 
     /// Sample Coach conversation so the Coach screen and the widget chat pager have bubbles to show.

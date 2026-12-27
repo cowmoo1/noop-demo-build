@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.2.9"
+    static let currentVersion = "12.2.10"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,16 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.10",
+            title: "The workout suggestion card",
+            date: "December 2026",
+            items: [
+                "**Workout suggestions.** The card that asks whether to save a workout NOOP found could stay hidden on Today. It now looks when Today opens, when you come back to the app and after each strap sync.",
+                "**Missing heart rate.** If an hour or more of today's heart rate is missing, Today says so, because a workout can't be found there.",
+                "**Journal reminder card.** It had the same fault and has the same fix.",
+            ]
+        ),
         Release(
             version: "12.2.9",
             title: "Plan with your Coach, a journal that reminds you, faster backups",

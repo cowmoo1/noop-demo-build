@@ -33,6 +33,36 @@ object AutoWorkoutSessions {
     /** Maximum heart rate when the caller has none. */
     const val defaultMaxHR: Int = 190
 
+    /** Missing heart rate shorter than this is not worth telling anyone about. */
+    const val minMissingMinutes = 60
+
+    /**
+     * The longest stretch of [from]..<[to] with too little heart rate for a session to be found in it, or
+     * null when none lasts [minMissingMinutes]. Recorded minutes are joined over the same gaps a session is,
+     * and a recorded stretch shorter than the shortest session counts as missing. [minutes] holds the start
+     * (unix seconds) of each minute with any heart rate. Swift twin: `longestMissingHeartRate`.
+     */
+    fun longestMissingHeartRate(minutes: List<Long>, from: Long, to: Long): Pair<Long, Long>? {
+        val recorded = ArrayList<Pair<Long, Long>>()
+        for (minute in minutes.sorted()) {
+            if (minute + 60L <= from || minute >= to) continue
+            val last = recorded.lastOrNull()
+            if (last != null && minute - last.second <= maxGapMinutes * 60L) {
+                recorded[recorded.size - 1] = last.first to maxOf(last.second, minute + 60L)
+            } else {
+                recorded.add(minute to minute + 60L)
+            }
+        }
+        var best: Pair<Long, Long>? = null
+        var cursor = from
+        val usable = recorded.filter { (it.second - it.first) >= AutoWorkoutDetector.minSustainedMin * 60.0 }
+        for (next in usable + listOf(to to to)) {
+            if (next.first - cursor > (best?.let { it.second - it.first } ?: 0L)) best = cursor to next.first
+            cursor = maxOf(cursor, next.second)
+        }
+        return best?.takeIf { it.second - it.first >= minMissingMinutes * 60L }
+    }
+
     internal data class Review(
         val workout: AutoWorkoutDetector.DetectedWorkout,
         val coreMinutes: Int,

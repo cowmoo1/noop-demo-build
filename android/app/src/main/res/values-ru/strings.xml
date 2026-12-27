@@ -2206,6 +2206,7 @@
     <string name="today_not_connected">Не подключено</string>
     <string name="today_should_you_push">Стоит ли сегодня выкладываться?</string>
     <string name="today_training_read_explanation">Тренировочный показатель, отдельный от вашего показателя Charge.</string>
+    <string name="today_auto_workout_missing_hr">Сегодня нет данных пульса за %1$s–%2$s, поэтому NOOP не может найти там тренировку. Проверка повторяется после каждой синхронизации браслета.</string>
     <string name="today_auto_workout_prompt_today">Похоже на тренировку примерно %1$s–%2$s (средний пульс %3$d, %4$d мин). Сохранить?</string>
     <string name="today_auto_workout_prompt_yesterday">Похоже на тренировку вчера примерно %1$s–%2$s (средний пульс %3$d, %4$d мин). Сохранить?</string>
     <string name="today_auto_workout_prompt_date">Похоже на тренировку %1$s примерно %2$s–%3$s (средний пульс %4$d, %5$d мин). Сохранить?</string>

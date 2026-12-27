@@ -2171,6 +2171,7 @@
     <string name="today_not_connected">未连接</string>
     <string name="today_should_you_push">今天适合提高强度吗？</string>
     <string name="today_training_read_explanation">这是训练状态评估，与充能分数相互独立。</string>
+    <string name="today_auto_workout_missing_hr">今天 %1$s–%2$s 没有心率数据，因此 NOOP 无法识别这段时间的锻炼。每次手环同步后会重新检查。</string>
     <string name="today_auto_workout_prompt_today">检测到可能的训练：%1$s–%2$s（平均心率 %3$d，%4$d 分钟）。保存吗？</string>
     <string name="today_auto_workout_prompt_yesterday">检测到昨天可能的训练：%1$s–%2$s（平均心率 %3$d，%4$d 分钟）。保存吗？</string>
     <string name="today_auto_workout_prompt_date">检测到 %1$s 可能的训练：%2$s–%3$s（平均心率 %4$d，%5$d 分钟）。保存吗？</string>

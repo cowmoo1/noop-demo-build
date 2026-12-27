@@ -26,17 +26,32 @@ struct AutoWorkoutCard: View {
     @State private var handledThisSession = false
     /// Guards the Save button while the write is in flight.
     @State private var saving = false
+    /// Today's longest stretch without heart rate, shown when there is no suggestion to show.
+    @State private var missing: MissingHeartRate?
+    /// Bumped to look again without a daily figure having changed.
+    @State private var rescan = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Group {
+        AlwaysMounted {
             if autoDetectEnabled, !handledThisSession, let w = candidate {
                 card(for: w)
+            } else if autoDetectEnabled, let missing {
+                Text(missingText(missing))
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        // Re-scan whenever the data refreshes (a sync bumps refreshSeq) or the toggle flips on.
-        .task(id: AutoWorkoutLoadKey(seq: repo.refreshSeq, enabled: autoDetectEnabled)) {
+        // Re-scan when a daily figure changes, a history sync ends, the app comes back, or the toggle flips.
+        // refreshSeq alone is not enough: new heart rate need not change a daily figure, and a session seen
+        // within ten minutes of ending is held back, so something has to look again later.
+        .task(id: AutoWorkoutLoadKey(seq: repo.refreshSeq, rescan: rescan, enabled: autoDetectEnabled)) {
             await reload()
         }
+        .onReceive(repo.historySyncEnded) { rescan += 1 }
+        .onChangeCompat(of: scenePhase) { phase in if phase == .active { rescan += 1 } }
     }
 
     @ViewBuilder
@@ -106,9 +121,19 @@ struct AutoWorkoutCard: View {
         return String(localized: "Looks like a workout on \(Self.dateFmt.string(from: startDate)) around \(start)-\(end) (avg HR \(w.avgBpm), \(w.durationMin) min). Save it?")
     }
 
+    private func missingText(_ gap: MissingHeartRate) -> String {
+        let start = Self.timeFmt.string(from: Date(timeIntervalSince1970: TimeInterval(gap.start)))
+        let end = Self.timeFmt.string(from: Date(timeIntervalSince1970: TimeInterval(gap.end)))
+        return String(localized: "No heart rate for \(start)-\(end) today, so NOOP can't spot a workout then. It checks again after each strap sync.")
+    }
+
     private func reload() async {
-        guard autoDetectEnabled else { candidate = nil; return }
+        guard autoDetectEnabled else { candidate = nil; missing = nil; return }
         let next = await repo.autoDetectCandidate()
+        let gap = await repo.missingHeartRateToday()
+        // A newer scan has replaced this one: its answer is the one to show.
+        guard !Task.isCancelled else { return }
+        missing = gap.map { MissingHeartRate(start: $0.start, end: $0.end) }
         // A fresh scan resets the session guard so a NEW window can surface after one is handled.
         if next != candidate { handledThisSession = false }
         candidate = next
@@ -145,8 +170,30 @@ struct AutoWorkoutCard: View {
     }()
 }
 
-/// Reload key: a new sync (seq) or a toggle flip re-runs detection.
+/// Holds content that may be nothing at all, while staying a real view itself.
+///
+/// A `Group` passes its modifiers on to its children. A card that starts out empty has none, so a `.task`
+/// hung on that `Group` has nothing to run on, and the load that would fill the card never happens. The
+/// zero-height anchor here is always present, so the modifiers always have a view.
+struct AlwaysMounted<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 0).accessibilityHidden(true)
+            content
+        }
+    }
+}
+
+private struct MissingHeartRate: Equatable {
+    let start: Int
+    let end: Int
+}
+
+/// Reload key: a changed daily figure (seq), a finished sync or return to the app (rescan), or a toggle flip.
 private struct AutoWorkoutLoadKey: Equatable {
     let seq: Int
+    let rescan: Int
     let enabled: Bool
 }

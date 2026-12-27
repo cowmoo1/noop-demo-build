@@ -32,12 +32,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.analytics.AutoWorkoutDetector
 import com.noop.analytics.AutoWorkoutDetectorTrace
 import com.noop.data.DailyMetric
 import com.noop.data.WorkoutRow
 import com.noop.ingest.ActivityFileImporter
 import com.noop.ingest.LiftingImporter
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -134,19 +136,40 @@ fun AutoWorkoutNudgeCard(
     // Hide immediately on Save/X without waiting for the next reload (mirrors iOS `handledThisSession`).
     var handledThisSession by remember { mutableStateOf(false) }
 
-    // Re-scan after Today appears / when the data refreshes (days = the recompute trigger; the Android
-    // analog of the iOS refreshSeq). All reads + detection run off the main thread. Mirrors `reload()`.
-    LaunchedEffect(days, enabled) {
+    // Today's longest stretch without heart rate, shown when there is no suggestion to show.
+    var missing by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    val syncing by viewModel.historySyncing.collectAsStateWithLifecycle()
+
+    // Re-scan after Today appears, when a daily figure changes (days) and when a history sync ends: new heart
+    // rate need not change a daily figure. All reads + detection run off the main thread. Mirrors `reload()`.
+    LaunchedEffect(days, enabled, syncing) {
         val next = runCatching { autoDetectCandidate(viewModel, context, days) }.getOrNull()
+        val gap = runCatching { missingHeartRateToday(viewModel) }.getOrNull()
+        // A newer scan has replaced this one (runCatching also swallows its cancellation).
+        ensureActive()
+        missing = gap
         // A fresh scan that surfaces a DIFFERENT window resets the session guard so a new bout can show.
         if (next != candidate) handledThisSession = false
         candidate = next
     }
 
-    val w = candidate
-    if (handledThisSession || w == null) return
     val timeFormatter = remember(locale) {
         DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).withZone(ZoneId.systemDefault())
+    }
+    val w = candidate
+    if (handledThisSession || w == null) {
+        missing?.let { (start, end) ->
+            Text(
+                uiString(
+                    R.string.today_auto_workout_missing_hr,
+                    timeFormatter.format(Instant.ofEpochSecond(start)),
+                    timeFormatter.format(Instant.ofEpochSecond(end)),
+                ),
+                style = NoopType.footnote,
+                color = Palette.textTertiary,
+            )
+        }
+        return
     }
     val startTime = timeFormatter.format(Instant.ofEpochSecond(w.startSec))
     val endTime = timeFormatter.format(Instant.ofEpochSecond(w.endSec))
@@ -248,6 +271,21 @@ fun AutoWorkoutNudgeCard(
             }
         }
     }
+}
+
+/**
+ * Today's longest stretch without usable strap heart rate, or null when there is none worth mentioning or no
+ * strap heart rate at all for two days. Mirrors iOS `Repository.missingHeartRateToday()`.
+ */
+private suspend fun missingHeartRateToday(viewModel: AppViewModel): Pair<Long, Long>? {
+    val nowSec = System.currentTimeMillis() / 1000
+    val minutes = viewModel.repo
+        .hrBucketsUnion(viewModel.deviceId, nowSec - AUTO_DETECT_DAYS_BACK * 86_400L, nowSec, bucketSeconds = 60L)
+        .map { it.bucket }
+    if (minutes.isEmpty()) return null
+    val zone = ZoneId.systemDefault()
+    val midnight = LocalDate.now(zone).atStartOfDay(zone).toEpochSecond()
+    return com.noop.analytics.AutoWorkoutSessions.longestMissingHeartRate(minutes, midnight, nowSec)
 }
 
 /**

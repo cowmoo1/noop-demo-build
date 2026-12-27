@@ -2250,6 +2250,7 @@
     <string name="today_not_connected">Non connecté</string>
     <string name="today_should_you_push">Faut-il intensifier aujourd’hui ?</string>
     <string name="today_training_read_explanation">Une évaluation d’entraînement, distincte de votre score de Charge.</string>
+    <string name="today_auto_workout_missing_hr">Aucune fréquence cardiaque pour %1$s–%2$s aujourd’hui : NOOP ne peut pas y repérer de séance. Nouvelle vérification après chaque synchronisation du bracelet.</string>
     <string name="today_auto_workout_prompt_today">On dirait un entraînement vers %1$s–%2$s (FC moy. %3$d, %4$d min). L’enregistrer ?</string>
     <string name="today_auto_workout_prompt_yesterday">Entraînement probable hier vers %1$s–%2$s (FC moy. %3$d, %4$d min). Enregistrer ?</string>
     <string name="today_auto_workout_prompt_date">Entraînement probable le %1$s vers %2$s–%3$s (FC moy. %4$d, %5$d min). Enregistrer ?</string>
