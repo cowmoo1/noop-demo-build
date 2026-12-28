@@ -80,8 +80,11 @@ final class CompactStorageTests: XCTestCase {
         }
     }
 
+    /// Apple's SQLite keeps an empty log and its index beside a closed store; those belong to the store.
     private func leftovers() throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0 != "whoop.sqlite" }.sorted()
+        XCTAssertEqual(CompactStorage.fileSize(path + "-wal"), 0)
+        let own = ["whoop.sqlite", "whoop.sqlite-wal", "whoop.sqlite-shm"]
+        return try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { !own.contains($0) }.sorted()
     }
 
     func testEveryReadingSurvivesAndTheFileShrinks() async throws {
