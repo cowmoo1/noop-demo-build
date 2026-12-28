@@ -168,6 +168,14 @@ extension WhoopStore {
         }
     }
 
+    /// How many beats a device has in a window. The day cache asks it of the straps that fill the owner's gaps.
+    public func rrCount(deviceId: String, from: Int, to: Int) async throws -> Int {
+        try syncRead { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM rrInterval WHERE deviceId = ? AND ts >= ? AND ts <= ?",
+                             arguments: [deviceId, from, to]) ?? 0
+        }
+    }
+
     /// Cross-device raw-HR fingerprint: `(count, maxTs)` over EVERY `hrSample` row, no `deviceId` filter.
     /// The `analyzeRecent` re-score gate (#1392) only needs to answer "did the raw stream change AT ALL",
     /// so it must see HR that lands under ANY id — an Oura ring, an Apple Watch, or a WHOOP re-added under a
@@ -487,8 +495,11 @@ extension WhoopStore {
             // origins, so they remain stored but cannot be converted or spliced into a scored beat train.
             // This subquery uses the SAME time/suspect predicates as the outer read, before LIMIT.
             // A WHOOP 4 has labelled type-47 history, type-40 realtime, standard-BLE, and legacy
-            // unlabelled rows. Choose one source per UTC hour in provenance order, so overlapping live
-            // transports are never merged and partial history takes precedence only where it exists.
+            // unlabelled rows. Choose one source per UTC hour, so overlapping live transports are never
+            // merged: the first in provenance order that covers at least nine tenths of the minutes the
+            // fullest one does. By order alone, a single history beat hid an hour of live ones: one night
+            // kept 61% of its minutes where live had 92%, and read an HRV of 57 ms that a second strap worn
+            // the same night put at 87.
             // Every other source takes the Oura branch: one beat channel per UTC hour, the fuller one
             // (see the doc comment on `rrIntervals`), with NULL and non-Oura codes passing untouched.
             let strictWhoop4History: Bool
@@ -512,12 +523,13 @@ extension WhoopStore {
             let sql: String
             if strictWhoop4History {
                 sql = """
-                    WITH whoop4HourChoice AS MATERIALIZED (
+                    WITH whoop4HourSource AS MATERIALIZED (
                         SELECT ts / 3600 AS hour,
-                               MIN(CASE WHEN srcChannel = :whoop4Historical THEN 1
-                                        WHEN srcChannel = :whoop4Realtime THEN 2
-                                        WHEN srcChannel = :whoop4Standard THEN 3
-                                        WHEN srcChannel IS NULL THEN 4 END) AS sourceChoice
+                               CASE WHEN srcChannel = :whoop4Historical THEN 1
+                                    WHEN srcChannel = :whoop4Realtime THEN 2
+                                    WHEN srcChannel = :whoop4Standard THEN 3
+                                    ELSE 4 END AS source,
+                               COUNT(DISTINCT ts / 60) AS minutes
                         FROM rrInterval
                         WHERE deviceId = :d
                           AND ts >= (:f / 3600) * 3600
@@ -525,7 +537,14 @@ extension WhoopStore {
                           AND (tsSuspect IS NULL OR tsSuspect <> 1)
                           AND (srcChannel IS NULL OR srcChannel IN
                                (:whoop4Historical, :whoop4Realtime, :whoop4Standard))
-                        GROUP BY ts / 3600
+                        GROUP BY 1, 2
+                    ), whoop4HourChoice AS MATERIALIZED (
+                        SELECT s.hour AS hour, MIN(s.source) AS sourceChoice
+                        FROM whoop4HourSource s
+                        JOIN (SELECT hour, MAX(minutes) AS most FROM whoop4HourSource GROUP BY hour) m
+                          ON m.hour = s.hour
+                        WHERE s.minutes * 10 >= m.most * 9
+                        GROUP BY s.hour
                     )
                     SELECT r.ts, r.rrMs, r.srcChannel, r.ord, r.seq FROM rrInterval r
                     JOIN whoop4HourChoice h ON h.hour = r.ts / 3600

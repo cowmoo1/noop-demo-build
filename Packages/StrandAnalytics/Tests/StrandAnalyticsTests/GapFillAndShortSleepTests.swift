@@ -8,6 +8,14 @@ final class GapFillAndShortSleepTests: XCTestCase {
         XCTAssertEqual(StreamGapFill.fill([first, second]) { $0 }, [0, 1, 2, 65, 66, 180, 240])
     }
 
+    /// Beats fill whole five-minute windows, and beats sharing a second keep their order.
+    func testBeatsAreFilledByWholeWindowInTheirOwnOrder() {
+        let own = [(ts: 10, id: 1), (ts: 10, id: 2)]
+        let other = [(ts: 20, id: 3), (ts: 290, id: 4), (ts: 300, id: 9), (ts: 300, id: 8), (ts: 300, id: 7)]
+        let filled = StreamGapFill.fill([own, other], bucketSeconds: StreamGapFill.beatBucketSeconds) { $0.ts }
+        XCTAssertEqual(filled.map(\.id), [1, 2, 9, 8, 7])
+    }
+
     func testSingleStreamIsUnchanged() {
         XCTAssertEqual(StreamGapFill.fill([[5, 6], []]) { $0 }, [5, 6])
     }

@@ -65,6 +65,30 @@ final class RrSourceChannelTests: XCTestCase {
         XCTAssertEqual(selected.map(\.srcChannel), [.whoop4Historical])
     }
 
+    /// Dec 2026: an hour holding 5 minutes of history and 60 of live beats was scored from the 5.
+    func testAFewMinutesOfWhoop4HistoryDoNotHideAnHourOfLiveBeats() async throws {
+        let store = try await WhoopStore.inMemory()
+        let hour = 1_800_000_000 / 3600 * 3600
+        func beats(_ minutes: Range<Int>, _ source: RRSourceChannel, rr: Int, hour: Int) -> [RRInterval] {
+            minutes.map { RRInterval(ts: hour + $0 * 60 + 5, rrMs: rr, srcChannel: source) }
+        }
+        // Thin history; history as full as live; history just inside nine tenths of it.
+        let streams = beats(0..<5, .whoop4Historical, rr: 801, hour: hour)
+            + beats(0..<60, .whoop4Standard, rr: 903, hour: hour)
+            + beats(0..<60, .whoop4Historical, rr: 801, hour: hour + 3600)
+            + beats(0..<60, .whoop4Standard, rr: 903, hour: hour + 3600)
+            + beats(0..<54, .whoop4Historical, rr: 801, hour: hour + 7200)
+            + beats(0..<60, .whoop4Realtime, rr: 902, hour: hour + 7200)
+        _ = try await store.insert(Streams(rr: streams), deviceId: "w4")
+        let read = try await store.rrIntervals(deviceId: "w4", from: hour, to: hour + 10_800, limit: 1_000)
+        func count(_ h: Int, _ source: RRSourceChannel) -> Int {
+            read.filter { $0.ts / 3600 == hour / 3600 + h && $0.srcChannel == source }.count
+        }
+        XCTAssertEqual([count(0, .whoop4Historical), count(0, .whoop4Standard)], [0, 60])
+        XCTAssertEqual([count(1, .whoop4Historical), count(1, .whoop4Standard)], [60, 0])
+        XCTAssertEqual([count(2, .whoop4Historical), count(2, .whoop4Realtime)], [54, 0])
+    }
+
     func testWhoop4RealtimeSourceWinsOverStandardAndLegacyRows() async throws {
         let store = try await WhoopStore.inMemory()
         try await store.upsertDevice(id: "strap", mac: nil, name: nil)

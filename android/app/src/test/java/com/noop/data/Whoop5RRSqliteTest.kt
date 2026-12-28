@@ -718,6 +718,27 @@ class Whoop5RRSqliteTest {
         assertEquals(listOf(805), rows.map { it.rrMs })
     }
 
+    /** Twin of Swift `testAFewMinutesOfWhoop4HistoryDoNotHideAnHourOfLiveBeats`. */
+    @Test fun aFewMinutesOfWhoop4HistoryDoNotHideAnHourOfLiveBeats() = runBlocking {
+        registry("4.0")
+        val hour = 1_800_000_000L / 3600 * 3600
+        fun beats(minutes: Int, source: RrSourceChannel, rr: Int, at: Long) =
+            (0 until minutes).map { RrRow(at + it * 60 + 5, rr, source) }
+        repo.insert(StreamBatch(rr =
+            beats(5, RrSourceChannel.WHOOP4_HISTORICAL, 801, hour) +
+                beats(60, RrSourceChannel.WHOOP4_STANDARD, 903, hour) +
+                beats(60, RrSourceChannel.WHOOP4_HISTORICAL, 801, hour + 3600) +
+                beats(60, RrSourceChannel.WHOOP4_STANDARD, 903, hour + 3600) +
+                beats(54, RrSourceChannel.WHOOP4_HISTORICAL, 801, hour + 7200) +
+                beats(60, RrSourceChannel.WHOOP4_REALTIME, 902, hour + 7200)), id)
+        val read = repo.rrIntervalsForDevice(id, hour, hour + 10_800, 1_000)
+        assertEquals(
+            listOf(0L to 10, 1L to 8, 2L to 8),
+            read.map { (it.ts - hour) / 3600 to it.srcChannel }.distinct(),
+        )
+        assertEquals(listOf(60, 60, 54), read.groupBy { (it.ts - hour) / 3600 }.values.map { it.size })
+    }
+
     @Test fun whoop4RealtimeSourceWinsOverStandardAndLegacyRows() = runBlocking {
         registry("4.0")
         repo.insert(StreamBatch(rr = listOf(

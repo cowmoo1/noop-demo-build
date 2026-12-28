@@ -152,10 +152,10 @@ internal const val WHOOP5_RR_INTERVALS_SQL =
     "ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :limit"
 
 /**
- * One R-R source per UTC hour for a WHOOP 4, in provenance order: type-47 history, then type-40
- * realtime, then standard BLE, then legacy unlabelled rows. Overlapping transports are never merged,
- * and history takes precedence only in the hours it actually covers, so a partial offload no longer
- * hides live intervals across the whole interval (#1118, #2335).
+ * One R-R source per UTC hour for a WHOOP 4: the first in provenance order (type-47 history, then
+ * type-40 realtime, then standard BLE, then legacy unlabelled rows) that covers at least nine tenths of
+ * the minutes the fullest one does. Overlapping transports are never merged, and a few history beats
+ * cannot hide an hour of live ones (#1118, #2335).
  *
  * Deliberately NOT `AS MATERIALIZED`, unlike the Swift twin. That hint needs SQLite 3.35 and `minSdk`
  * is 26, so it is a syntax error on most supported devices. The cost is that SQLite may re-evaluate
@@ -163,14 +163,17 @@ internal const val WHOOP5_RR_INTERVALS_SQL =
  * asymmetry by adding the keyword.
  */
 internal const val WHOOP4_RR_INTERVALS_SQL =
-    "WITH whoop4HourChoice AS (" +
+    "WITH whoop4HourSource AS (" +
     "SELECT ts / 3600 AS hour, " +
-    "MIN(CASE WHEN srcChannel = 8 THEN 1 WHEN srcChannel = 9 THEN 2 " +
-    "WHEN srcChannel = 10 THEN 3 WHEN srcChannel IS NULL THEN 4 END) AS sourceChoice " +
+    "CASE WHEN srcChannel = 8 THEN 1 WHEN srcChannel = 9 THEN 2 " +
+    "WHEN srcChannel = 10 THEN 3 ELSE 4 END AS source, COUNT(DISTINCT ts / 60) AS minutes " +
     "FROM rrInterval WHERE deviceId = :deviceId " +
     "AND ts >= (:from / 3600) * 3600 AND ts < ((:to / 3600) + 1) * 3600 " +
     "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "AND (srcChannel IS NULL OR srcChannel IN (8, 9, 10)) GROUP BY ts / 3600) " +
+    "AND (srcChannel IS NULL OR srcChannel IN (8, 9, 10)) GROUP BY 1, 2), " +
+    "whoop4HourChoice AS (SELECT s.hour AS hour, MIN(s.source) AS sourceChoice FROM whoop4HourSource s " +
+    "JOIN (SELECT hour, MAX(minutes) AS most FROM whoop4HourSource GROUP BY hour) m ON m.hour = s.hour " +
+    "WHERE s.minutes * 10 >= m.most * 9 GROUP BY s.hour) " +
     "SELECT r.* FROM rrInterval r JOIN whoop4HourChoice h ON h.hour = r.ts / 3600 " +
     "WHERE r.deviceId = :deviceId AND r.ts >= :from AND r.ts <= :to " +
     "AND (r.srcChannel IS NULL OR r.srcChannel <> 2) " +

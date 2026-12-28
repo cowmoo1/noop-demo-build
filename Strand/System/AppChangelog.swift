@@ -25,6 +25,7 @@ enum AppChangelog {
             date: "December 2026",
             items: [
                 "**Battery.** NOOP checked every heartbeat it had ever stored, for every night, each time it worked out your scores. It no longer does. In the background it now also waits between rounds instead of starting the next one straight away.",
+                "**HRV and recovery from more of the night.** A few minutes of downloaded history could hide hours of live heartbeats, and a night only your second strap recorded had no HRV at all. Both are fixed, so some recent nights will change.",
                 "**Shrink your database.** A new option in Settings, under Backup & restore, stores the same readings in about 40% less space. Every reading is checked against the original before anything is replaced. iPhone only.",
                 "**Today opens with less work.** It used to search your whole heartbeat history for a note only WHOOP 5 shows.",
                 "**Workout suggestions.** The card looks for workouts only while NOOP is on screen, and not after every single strap sync.",

@@ -1278,7 +1278,8 @@ final class IntelligenceEngine: ObservableObject {
                 var gapFillKey = ""
                 for id in gapFillIds {
                     let fp = (try? await store.hrFingerprint(deviceId: id, from: from, to: to)) ?? (count: 0, maxTs: 0)
-                    if fp.count > 0 { gapFillKey += "|fill:\(id):\(fp.count):\(fp.maxTs)" }
+                    let beats = (try? await store.rrCount(deviceId: id, from: from, to: to)) ?? 0
+                    if fp.count > 0 || beats > 0 { gapFillKey += "|fill:\(id):\(fp.count):\(fp.maxTs):\(beats)" }
                 }
                 if dayCacheEligible,
                    let ownerFamily = DeviceFamily.forRegistryDevice(
@@ -1360,7 +1361,18 @@ final class IntelligenceEngine: ObservableObject {
                 }
                 let strictWhoop5RR = (try? await store.isWhoop5RRSource(deviceId: owner,
                     unlabelledAliasOfWhoop5: activeWhoop5RR && owner == Repository.whoopSource)) ?? true
-                let rr = await rrWindow.rows(owner: owner, from: from, to: to, allowReuse: !strictWhoop5RR)
+                var rrLists = [await rrWindow.rows(owner: owner, from: from, to: to, allowReuse: !strictWhoop5RR)]
+                // A night only the other strap recorded had its heart rate and sleep filled in above but not
+                // its beats, so it was shown without HRV or a recovery score.
+                for id in gapFillIds {
+                    rrLists.append((try? await store.rrIntervals(deviceId: id, from: from, to: to,
+                                                                 limit: StreamReadCap.rr)) ?? [])
+                }
+                let rr = StreamGapFill.fill(rrLists, bucketSeconds: StreamGapFill.beatBucketSeconds) { $0.ts }
+                if rr.count > rrLists[0].count {
+                    skippedDayLines.append("gapFill day=\(day) rr owner=\(rrLists[0].count) "
+                        + "added=\(rr.count - rrLists[0].count) from other straps")
+                }
                 // `forScoring` drops an Oura ring's respiration rows: those are the ring's OWN per-window
                 // RATE (0x6A, milli-bpm, ~1 row per 5 min), stored as instrumentation, while the stager
                 // reads this stream as a ~1 Hz raw ADC waveform. Refusing by provenance keeps the
