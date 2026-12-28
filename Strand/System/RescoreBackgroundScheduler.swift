@@ -213,6 +213,25 @@ enum RescoreBackgroundScheduler {
         }
     }
 
+    /// Leave a pass queued behind the one that just finished for later, as a debt. The next offload past the
+    /// spacing, the processing task or the next time NOOP is opened settles it.
+    static func holdQueuedPass(log: (String) -> Void) {
+        markRescoreOwed()
+        // The pass that just ended advanced the watermark, so whoever settles this can ask whether anything
+        // changed since. If that pass failed instead, the watermark did not move and the answer is yes.
+        UserDefaults.standard.set(true, forKey: owedAfterCompletedPassKey)
+        log("re-score: queued pass held — a backgrounded offload re-scores at most every "
+            + "\(Int(RescoreBackgroundPolicy.backgroundSpacingSeconds / 60)) min")
+        schedule()
+    }
+
+    /// Settle a debt a completed pass left, once a trigger found nothing new to score. Without this the mark
+    /// stayed set, and the processing task went on asking iOS for wakes with nothing to do.
+    static func settleIfNothingChanged() {
+        guard isRescoreOwed, isOwedAfterCompletedPass else { return }
+        UserDefaults.standard.set(false, forKey: owedKey)
+    }
+
     /// How many times the re-score execution assertion has expired in this process. A pass reads it at its
     /// start and end, so its cost line can say whether it outlived its background grant.
     private(set) static var assertionExpiries = 0

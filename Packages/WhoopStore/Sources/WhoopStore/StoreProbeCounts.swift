@@ -61,6 +61,9 @@ public struct StoreProbeCounts: Sendable, Equatable {
     public var ownerHr = Probe()
     /// `gravityFingerprint` — the steps loop's per-day motion witness. Steps-only.
     public var gravityFp = Probe()
+    /// `dayStreamFingerprint` — the day loop's per-night "did anything change" check, which a reused night
+    /// pays too. Uncounted, a pass that reused 20 of 21 nights reported 17 s of work and used 546 s of CPU.
+    public var dayStreamFp = Probe()
 
     public init() {}
 }
@@ -79,7 +82,7 @@ public enum StoreProbeRecorder {
     nonisolated(unsafe) private static var counts = StoreProbeCounts()
 
     /// Which probe a measurement belongs to.
-    public enum Probe: Sendable { case dayOwner, ownerHr, gravityFp }
+    public enum Probe: Sendable { case dayOwner, ownerHr, gravityFp, dayStreamFp }
 
     /// Record one call. `elapsed` must come from a monotonic source.
     public static func record(_ probe: Probe, nanos elapsed: UInt64) {
@@ -89,6 +92,7 @@ public enum StoreProbeRecorder {
         case .dayOwner: counts.dayOwner.record(nanos: elapsed)
         case .ownerHr: counts.ownerHr.record(nanos: elapsed)
         case .gravityFp: counts.gravityFp.record(nanos: elapsed)
+        case .dayStreamFp: counts.dayStreamFp.record(nanos: elapsed)
         }
     }
 

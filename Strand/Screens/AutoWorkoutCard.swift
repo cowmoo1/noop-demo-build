@@ -28,8 +28,10 @@ struct AutoWorkoutCard: View {
     @State private var saving = false
     /// Today's longest stretch without heart rate, shown when there is no suggestion to show.
     @State private var missing: MissingHeartRate?
-    /// Bumped to look again without a daily figure having changed.
+    /// Bumped to look again. Only `request` does that, so a scan is never cancelled by a change that the
+    /// gate then declines to look at.
     @State private var rescan = 0
+    @State private var gate = AutoWorkoutScanGate()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -44,14 +46,22 @@ struct AutoWorkoutCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        // Re-scan when a daily figure changes, a history sync ends, the app comes back, or the toggle flips.
-        // refreshSeq alone is not enough: new heart rate need not change a daily figure, and a session seen
-        // within ten minutes of ending is held back, so something has to look again later.
-        .task(id: AutoWorkoutLoadKey(seq: repo.refreshSeq, rescan: rescan, enabled: autoDetectEnabled)) {
+        // Re-scan when a daily figure changes, a history sync ends, the app comes back, or the toggle flips,
+        // as often as `AutoWorkoutScanGate` allows. refreshSeq alone is not enough: new heart rate need not
+        // change a daily figure, and a session seen within ten minutes of ending is held back, so something
+        // has to look again later.
+        .task(id: AutoWorkoutLoadKey(rescan: rescan, enabled: autoDetectEnabled)) {
+            // The first run, and a flipped switch, arrive here without a request.
+            if rescan == 0, !gate.shouldScan(.opened, onScreen: scenePhase != .background) { return }
             await reload()
         }
-        .onReceive(repo.historySyncEnded) { rescan += 1 }
-        .onChangeCompat(of: scenePhase) { phase in if phase == .active { rescan += 1 } }
+        .onChangeCompat(of: repo.refreshSeq) { _ in request(.newData) }
+        .onReceive(repo.historySyncEnded) { request(.newData) }
+        .onChangeCompat(of: scenePhase) { phase in if phase == .active { request(.returned) } }
+    }
+
+    private func request(_ reason: AutoWorkoutScanGate.Reason) {
+        if gate.shouldScan(reason, onScreen: scenePhase != .background || reason == .returned) { rescan += 1 }
     }
 
     @ViewBuilder
@@ -146,6 +156,7 @@ struct AutoWorkoutCard: View {
             _ = await repo.saveDetectedWorkout(w)
             await repo.refresh()   // surfaces the new workout + drops it from re-suggestion
             saving = false
+            request(.acted)   // another session may be waiting behind this one
         }
     }
 
@@ -153,6 +164,7 @@ struct AutoWorkoutCard: View {
         repo.dismissDetectedSuggestion(w)
         handledThisSession = true
         candidate = nil
+        request(.acted)
     }
 
     /// HH:mm in the user's locale/timezone.
@@ -191,9 +203,8 @@ private struct MissingHeartRate: Equatable {
     let end: Int
 }
 
-/// Reload key: a changed daily figure (seq), a finished sync or return to the app (rescan), or a toggle flip.
+/// Reload key: a scan the gate let through (rescan), or a toggle flip.
 private struct AutoWorkoutLoadKey: Equatable {
-    let seq: Int
     let rescan: Int
     let enabled: Bool
 }

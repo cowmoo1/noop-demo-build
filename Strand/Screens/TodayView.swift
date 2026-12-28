@@ -4826,6 +4826,13 @@ struct TodayView: View {
             ts.map { Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0))) }
         }
         whoop5StrictRR = (try? await store.isWhoop5RRSource(deviceId: owner)) ?? false
+        // Only a WHOOP 5 shows the note. On a 4.0 the second read finds nothing to stop at and walks every
+        // beat ever stored, each time Today loads.
+        guard whoop5StrictRR else {
+            firstRecordedRRDay = nil
+            firstScorableRRDay = nil
+            return
+        }
         firstRecordedRRDay = dayKey((try? await store.firstRecordedRRTimestamp(deviceId: owner)) ?? nil)
         firstScorableRRDay = dayKey((try? await store.firstScorableWhoop5RRTimestamp(deviceId: owner)) ?? nil)
     }

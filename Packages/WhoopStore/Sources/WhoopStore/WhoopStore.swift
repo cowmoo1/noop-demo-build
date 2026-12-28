@@ -30,8 +30,26 @@ public enum WhoopStoreInfo {
 /// practice. Each caller still gets its OWN pool; only the open+migrate step is serialized.
 private actor StoreOpenGate {
     static let shared = StoreOpenGate()
+    private var opened: Set<String> = []
 
     func openAndMigrate(path: String, configuration config: Configuration) throws -> DatabasePool {
+        // The one moment nothing in this process holds the file, so the only one at which it can be replaced.
+        if opened.insert(path).inserted {
+            CompactStorage.removeLeftovers(at: path)
+            if WhoopStore.beforeFirstOpen?(path) == true {
+                do {
+                    let pool = try open(path: path, configuration: config)
+                    CompactStorage.discardPrevious(at: path)
+                    return pool
+                } catch {
+                    try CompactStorage.restorePrevious(at: path)
+                }
+            }
+        }
+        return try open(path: path, configuration: config)
+    }
+
+    private func open(path: String, configuration config: Configuration) throws -> DatabasePool {
         // Self-heal a foreign DB left in place by a bad cross-platform restore (#222): an Android
         // (Room) backup that slipped past the import guard replaces our file with one that has our
         // data tables but NO `grdb_migrations` bookkeeping. The migrator then thinks nothing is
@@ -58,6 +76,11 @@ private actor StoreOpenGate {
 /// caller's (main) thread; what changed is read/write CONCURRENCY at the SQLite layer, not the
 /// data or the query results.
 public actor WhoopStore {
+
+    /// Asked once per file, before this process first opens it, with every opener waiting. Return true after
+    /// replacing the file through `CompactStorage.rebuild`: if the new one then fails to open, the old one is
+    /// put back. Set before the first open and not changed after.
+    nonisolated(unsafe) public static var beforeFirstOpen: ((_ path: String) -> Bool)?
 
     /// ECG records banked since its retention sweep last ran, PER DEVICE, on the same terms as the two
     /// counters below and for the same reason: the sweep is per device, so a shared counter would let one

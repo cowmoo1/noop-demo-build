@@ -829,8 +829,13 @@ class WhoopRepository(
      *  channel that lands after HR, and an offload commits its channels independently, so keyed on HR alone
      *  the reuse cache re-served an HRV-less scan for the rest of the process. See
      *  DAY_STREAM_FINGERPRINT_SQL; mirrors Swift WhoopStore.dayStreamFingerprint. */
-    suspend fun dayStreamFingerprint(deviceId: String, from: Long, to: Long): String =
-        dao.dayStreamFingerprint(deviceId, from, to) + "|rr5=${isWhoop5RrSource(deviceId)}"
+    suspend fun dayStreamFingerprint(deviceId: String, from: Long, to: Long): String {
+        // Timed here for the same budget reason as [hasHrInWindow]; see StoreProbeTally.
+        val started = System.nanoTime()
+        val witness = dao.dayStreamFingerprint(deviceId, from, to) + "|rr5=${isWhoop5RrSource(deviceId)}"
+        com.noop.analytics.StoreProbeTally.recordDayStreamFp(System.nanoTime() - started)
+        return witness
+    }
 
     // MARK: - Server-derived caches (latest value wins on conflict)
 

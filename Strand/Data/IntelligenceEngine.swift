@@ -72,6 +72,13 @@ final class IntelligenceEngine: ObservableObject {
     /// never crosses `.noopbak`. The engine is a single long-lived instance (AppModel), so this survives the
     /// storm's back-to-back passes the drain is made of. See `AnalyzeRecentDayCache` (StrandAnalytics).
     private var dayScanCache: [String: (key: String, scan: DayScan)] = [:]
+    private var dayLogMemo = DayLogMemo()
+
+    /// Log one night's line, unless today's log already has exactly that line.
+    private func logDay(_ line: String) {
+        if dayLogMemo.shouldPrint(line, today: Repository.localDayKey(Date())) { diagnosticSink?(line, nil) }
+    }
+
     /// UserDefaults key holding the persisted `stepsMotionCache` payload. Versioned in the key as well as
     /// in the payload header so a format change cannot even be read, let alone half-parsed.
     private static let stepsMotionCacheDefaultsKey = "analyzeRecent.stepsMotionCache.v1"
@@ -796,20 +803,25 @@ final class IntelligenceEngine: ObservableObject {
                 pendingForcedRescore = false
                 let gatedRearm = pendingRearmGated
                 pendingRearmGated = true
-                // A forced update queued during the upgrade repair owes a normal recent pass,
-                // not another full-history repair (#2606). Its completion belongs to this pass.
-                let followUpDays = preserveUnscoredHistory ? 21 : maxDays
-                Task {
-                    // Fingerprint-gated: this pass just completed and advanced the
-                    // watermark to the fingerprint it scored against, so a queued forced
-                    // pass whose inputs did not move since is a pure repeat — on a heavy
-                    // install that repeat is a full 21-night pass chained straight behind
-                    // the one that just finished (the strap-log pattern this closes).
-                    // Data that landed DURING the pass moves the fingerprint past the
-                    // watermark, and the follow-up still runs in full.
-                    await self.analyzeRecent(maxDays: followUpDays, force: true,
-                                             skipIfUnchanged: gatedRearm,
-                                             triggerLabel: gatedRearm ? "forced-rearm" : nil)
+                if RescoreBackgroundPolicy.holdsQueuedPass(isBackground: RescoreBackgroundScheduler.isBackgrounded,
+                                                           queuedByOffloadsOnly: gatedRearm) {
+                    RescoreBackgroundScheduler.holdQueuedPass { diagnosticSink?($0, nil) }
+                } else {
+                    // A forced update queued during the upgrade repair owes a normal recent pass,
+                    // not another full-history repair (#2606). Its completion belongs to this pass.
+                    let followUpDays = preserveUnscoredHistory ? 21 : maxDays
+                    Task {
+                        // Fingerprint-gated: this pass just completed and advanced the
+                        // watermark to the fingerprint it scored against, so a queued forced
+                        // pass whose inputs did not move since is a pure repeat — on a heavy
+                        // install that repeat is a full 21-night pass chained straight behind
+                        // the one that just finished (the strap-log pattern this closes).
+                        // Data that landed DURING the pass moves the fingerprint past the
+                        // watermark, and the follow-up still runs in full.
+                        await self.analyzeRecent(maxDays: followUpDays, force: true,
+                                                 skipIfUnchanged: gatedRearm,
+                                                 triggerLabel: gatedRearm ? "forced-rearm" : nil)
+                    }
                 }
             }
         }
@@ -857,6 +869,7 @@ final class IntelligenceEngine: ObservableObject {
             // else's name is the same wrong-caller trail #1538 lost three nights to.
             let skipped = triggerLabel ?? "post-offload"
             diagnosticSink?("re-score: trigger=\(skipped) newData=no — skipped (nothing changed since last run)", nil)
+            RescoreBackgroundScheduler.settleIfNothingChanged()
             return
         }
         // Attribute the re-score that is ABOUT TO RUN. `trigger=post-offload` was previously logged only on
@@ -2012,9 +2025,9 @@ final class IntelligenceEngine: ObservableObject {
             if let cov = scan.primarySessionRHRCoverage {
                 primarySessionRHRCoverageByDay[res.daily.day] = cov
             }
-            if let line = scan.rhrLine { diagnosticSink?(line, nil) }
-            if let line = scan.rhrBinLine { diagnosticSink?(line, nil) }
-            if let line = scan.respLine { diagnosticSink?(line, nil) }
+            if let line = scan.rhrLine { logDay(line) }
+            if let line = scan.rhrBinLine { logDay(line) }
+            if let line = scan.respLine { logDay(line) }
             // Sleep & Rest test mode (E5): replay this day's gate-trace + Rest lines tagged `.sleep` so they
             // land under the profile tag in the export. Empty unless the mode is active.
             for line in scan.sleepTrace { diagnosticSink?(line, .sleep) }
@@ -2313,19 +2326,19 @@ final class IntelligenceEngine: ObservableObject {
             // day, without screenshots. Rounded minutes only (same privacy class as the rest of the line);
             // stages=nil when the day has no banked stage split (an unstaged or imported-total-only day).
             let effLog = daily.efficiency.map { String(format: "%.2f", $0) } ?? "nil"
-            diagnosticSink?("sleep day=\(daily.day) totalSleepMin=\(tsmLog) "
-                            + "stages=\(Self.sleepStagesLogToken(deep: daily.deepMin, rem: daily.remMin, light: daily.lightMin)) "
-                            + "eff=\(effLog) "
-                            + "matched=\(night.cachedSleep.count) source=\(source.logToken)", nil)
+            logDay("sleep day=\(daily.day) totalSleepMin=\(tsmLog) "
+                   + "stages=\(Self.sleepStagesLogToken(deep: daily.deepMin, rem: daily.remMin, light: daily.lightMin)) "
+                   + "eff=\(effLog) "
+                   + "matched=\(night.cachedSleep.count) source=\(source.logToken)")
             // #674/#1244: flag a COMPUTED day carrying a sleep total with NO matched session — the folded
             // edited/hand-logged block on a day the detector staged nothing (see sleepDivergenceLogLine).
             // Scoped to computed days: an imported-total-only day legitimately has a total without our
             // sessions, so it is NOT a divergence.
             let dayImported = importedWhoopDays.contains(daily.day) || appleHealthDays.contains(daily.day)
             if !dayImported, let tsm = daily.totalSleepMin, night.cachedSleep.isEmpty {
-                diagnosticSink?(Self.sleepDivergenceLogLine(day: daily.day,
-                                                            totalSleepMin: Int(tsm.rounded()),
-                                                            editFold: dayEditedRows.count), nil)
+                logDay(Self.sleepDivergenceLogLine(day: daily.day,
+                                                   totalSleepMin: Int(tsm.rounded()),
+                                                   editFold: dayEditedRows.count))
             }
             // #195: one always-on line per scored night with the computed HRV value + the window it used,
             // so an "HRV reads high / deep-sleep window not changing" report is self-diagnosing straight
@@ -2333,13 +2346,13 @@ final class IntelligenceEngine: ObservableObject {
             // deep-window night has no detected deep sleep — without needing the HRV & Autonomic test mode.
             // Counts-only (a rounded ms + the window), PII-free; byte-identical to the Kotlin line.
             let hrvLog = daily.avgHrv.map { String(format: "%.1f", $0) } ?? "nil"
-            diagnosticSink?("hrv day=\(daily.day) window=\(deepHrvWindow ? "deep" : "whole") avgHrv=\(hrvLog)", nil)
+            logDay("hrv day=\(daily.day) window=\(deepHrvWindow ? "deep" : "whole") avgHrv=\(hrvLog)")
             // #195: the whole-night HRV cleaning summary built in loop 1 (rmssd vs sdnn / cleaning counts).
             // #1008: on an over-count night this carries a second `hrv rrsample …` line, \n-joined at the
             // build site; split it back into one diagnosticSink call per line so each is its own log line.
             if let hrvDiagLine = night.hrvDiag {
                 for line in hrvDiagLine.split(separator: "\n", omittingEmptySubsequences: true) {
-                    diagnosticSink?(String(line), nil)
+                    logDay(String(line))
                 }
             }
             // ── CAPTURE-B: universal dayOwner self-diagnostic (#814/#799) ────────────────────────────────
@@ -2407,7 +2420,7 @@ final class IntelligenceEngine: ObservableObject {
             // report it exists for. The `effort bout` line below explains a bout that exists; a strap log
             // showing 37 days and no workouts at all previously carried nothing to explain the absence.
             if let f = night.detectionFunnel {
-                diagnosticSink?(WorkoutDetector.detectionFunnelLine(day: daily.day, funnel: f), nil)
+                logDay(WorkoutDetector.detectionFunnelLine(day: daily.day, funnel: f))
             }
             for s in night.workouts {
                 let durMin = max(0, (s.end - s.start) / 60)
@@ -2419,9 +2432,9 @@ final class IntelligenceEngine: ObservableObject {
                 // "your HRmax is wrong", "the sensor dropped out"). Reversing the arithmetic out of the
                 // displayed score is what diagnosing #1545 actually took. Same privacy class as the sibling
                 // `sleep day=` line: a day key, a duration, bpm and percentages.
-                diagnosticSink?(WorkoutDetector.boutCalibrationLine(
+                logDay(WorkoutDetector.boutCalibrationLine(
                     day: daily.day, durMin: durMin, hrmax: s.hrmax, hrmaxSource: s.hrmaxSource,
-                    avgHRRPct: s.avgHRRPct, hrCoveragePct: s.hrCoveragePct, strain: s.strain), nil)
+                    avgHRRPct: s.avgHRRPct, hrCoveragePct: s.hrCoveragePct, strain: s.strain))
                 // The overlap test is bare time overlap (any source), so a detected bout collapses against a
                 // manual session even though their SPORTS differ ("detected" vs the user's sport) , the
                 // #975 "two workouts, one vanished" seam. Find the collider so the trace can name its source.
@@ -2459,6 +2472,8 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
 
+        let heldLines = dayLogMemo.takeHeld()
+        if heldLines > 0 { diagnosticSink?("re-score: \(heldLines) per-night line(s) unchanged, already in today's log", nil) }
         markPostLoopPhase("score2")
         // ── Apple-Watch recovery fold (M1 "Watch as a device") ──────────────────────────────────────
         // A watch-only user has apple-health DAILY aggregates (SDNN HRV + resting HR) but no raw stream, so
@@ -2847,6 +2862,7 @@ final class IntelligenceEngine: ObservableObject {
             (name: "dayOwner", calls: probeCounts.dayOwner.calls, seconds: probeCounts.dayOwner.seconds),
             (name: "ownerHr", calls: probeCounts.ownerHr.calls, seconds: probeCounts.ownerHr.seconds),
             (name: "gravityFp", calls: probeCounts.gravityFp.calls, seconds: probeCounts.gravityFp.seconds),
+            (name: "dayStreamFp", calls: probeCounts.dayStreamFp.calls, seconds: probeCounts.dayStreamFp.seconds),
         ]), nil)
         // #1816: persist whether the strap has banked ANY motion in the calibration scan window, so the
         // Today tile can distinguish "Need N more phone-step days" (motion exists, phone half missing)

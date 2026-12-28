@@ -136,4 +136,14 @@ enum RescoreBackgroundPolicy {
     /// the debt, which the first offload past the spacing, the processing task or the next foreground
     /// settles, and a foregrounded pass is never spaced.
     static let backgroundSpacingSeconds: Double = 30 * 60
+
+    /// Whether the pass queued while another one ran should wait instead of starting the moment that one ends.
+    ///
+    /// The spacing above is not asked about a trigger that lands mid-pass, because the running pass queues it.
+    /// Started straight away, that queue had no spacing at all: a strap syncing every two minutes always left
+    /// one behind a pass of several, so on one phone 24 passes ran back to back for a morning, 10 h 52 min of
+    /// CPU in a day. A pass queued by an edit or an import still starts at once.
+    static func holdsQueuedPass(isBackground: Bool, queuedByOffloadsOnly: Bool) -> Bool {
+        isBackground && queuedByOffloadsOnly
+    }
 }

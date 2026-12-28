@@ -119,7 +119,7 @@ extension WhoopStore {
         var tagged = false
         if knownFamily == nil && !nonWhoop {
             tagged = try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = ? AND srcChannel IN (5, 6, 7))
+                SELECT EXISTS(SELECT 1 FROM rrInterval WHERE +deviceId = ? AND srcChannel IN (5, 6, 7))
                 """, arguments: [deviceId]) ?? false
             // Re-pairing can leave legacy rows under the canonical alias while callers still hold
             // that old ID. Resolve its active strap here so sleep edits and ordinary reads agree.

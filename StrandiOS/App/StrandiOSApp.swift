@@ -87,6 +87,8 @@ struct StrandiOSApp: App {
         NotificationPresenter.shared.onJournalReminderTapped = { [weak router] day in
             router?.openJournal(day: JournalReminderPlan.daysBack(day: day, now: Date(), key: Repository.localDayKey) ?? 0)
         }
+        // Before `AppModel`, which opens the store.
+        StorageShrink.shared.install()
         let model = AppModel()
         _model = StateObject(wrappedValue: model)
         CoachBriefScheduler.register(generateBrief: { [weak coach = model.coach] in
@@ -475,6 +477,7 @@ private struct iOSRootView: View {
     /// Starts false so a cold-launch external action can't race this view's onAppear decision about the
     /// automatic What's New sheet. It becomes true only when no sheet is due or its dismissal completes.
     @State private var automaticLaunchSheetResolved = false
+    @ObservedObject private var shrink = StorageShrink.shared
 
     var body: some View {
         #if DEBUG
@@ -523,6 +526,17 @@ private struct iOSRootView: View {
                     .transition(.opacity)
                     .zIndex(2)
             }
+            // Every screen behind this is waiting for the store.
+            if case .running(let done) = shrink.phase {
+                StorageShrinkProgressView(done: done).zIndex(3)
+            }
+        }
+        .alert(StorageShrinkResult.title(shrink.phase), isPresented: Binding(
+            get: { StorageShrinkResult.isResult(shrink.phase) },
+            set: { if !$0 { shrink.phase = .idle } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(StorageShrinkResult.message(shrink.phase))
         }
         .animation(.easeInOut(duration: 0.35), value: onboarded)
         .animation(.easeInOut(duration: 0.35), value: acceptedTerms)
@@ -630,6 +644,8 @@ enum DemoScreens {
             return AnyView(CoachSettingsView(showsDone: false).defaultScrollAnchor(.bottom))
         case "widget":   return AnyView(WidgetSettingsView())
         case "coachcalendar": return AnyView(CoachCalendarDemoHost())
+        case "shrink": return AnyView(StorageShrinkProgressView(done: 0.42))
+        case "shrinkcard": return AnyView(ScrollView { StorageShrinkRow(demoBytes: 1_987_000_000).padding() })
         case "whatsnew": return AnyView(WhatsNewView(onClose: {}))
         default:         return nil
         }

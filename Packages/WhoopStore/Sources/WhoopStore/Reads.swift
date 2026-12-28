@@ -205,7 +205,6 @@ extension WhoopStore {
                   (SELECT COUNT(*) FROM hrSample) AS hc,
                   (SELECT COALESCE(MAX(ts), 0) FROM hrSample) AS hm,
                   (SELECT COALESCE(MAX(rowid), 0) FROM ppgHrSample) AS p,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM rrInterval) AS r,
                   (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 5
                      AND (tsSuspect IS NULL OR tsSuspect <> 1)) AS w5,
                   (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 7
@@ -215,18 +214,23 @@ extension WhoopStore {
                   (SELECT COALESCE(GROUP_CONCAT(identity, ';'), '') FROM
                     (SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity
                      FROM pairedDevice ORDER BY id)) AS registry,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM respSample) AS x,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM gravitySample) AS g,
                   (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) AS s,
                   (SELECT COALESCE(MAX(rowid), 0) FROM event) AS e,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM spo2Sample) AS o,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM skinTempSample) AS t,
                   (SELECT COALESCE(MAX(rowid), 0) FROM stepSample) AS z
                 """) else { return "" }
             let hc: Int = row["hc"], hm: Int = row["hm"]
             let keys = ["p", "r", "x", "g", "s", "e", "o", "t", "z"]
-            let tails = keys.map { key -> String in
-                let frontier: Int = row[key]
+            // Read apart from the statement above: a store that has been shrunk keeps these five without rowids
+            // and counts their inserts instead (`CompactStorage`).
+            let streamTables = ["r": "rrInterval", "x": "respSample", "g": "gravitySample",
+                                "o": "spo2Sample", "t": "skinTempSample"]
+            let tails = try keys.map { key -> String in
+                let frontier: Int
+                if let table = streamTables[key] {
+                    frontier = try CompactStorage.insertFrontier(db, table: table)
+                } else {
+                    frontier = row[key]
+                }
                 return key + String(frontier)
             }
             let historyCount: Int = row["w5"]
@@ -255,6 +259,10 @@ extension WhoopStore {
     /// as five sub-selects they paid it up to five times, and on a 54-hour WHOOP 5 window (~280k beats)
     /// that was 44% of a warm re-score's CPU. The values are unchanged.
     ///
+    /// `+deviceId` in `w5owner` keeps SQLite off the key index and on `rrInterval_source_suspect`. Through the
+    /// key it reads every beat the owner ever banked before it can answer "none", which is the answer for every
+    /// WHOOP 4.0: 3.7 million rows, once per night, reused nights included.
+    ///
     /// The streams are exactly the ones the per-day loop reads and hands to `analyzeDay`:
     /// - `ppgHrSample`: the day's HR read is measured ∪ PPG-derived ([hrSamples]), so a PPG row for a second
     ///   with no measured HR changes the scored series while `hrSample` stays put.
@@ -269,7 +277,9 @@ extension WhoopStore {
     /// Returned as an opaque string: it is only ever compared to itself in memory, so no cross-platform or
     /// cross-launch byte identity is required. The Kotlin twin is `WhoopDao.dayStreamFingerprint`.
     public func dayStreamFingerprint(deviceId: String, from: Int, to: Int) async throws -> String {
-        try syncRead { db in
+        let probeStarted = DispatchTime.now().uptimeNanoseconds
+        defer { StoreProbeRecorder.record(.dayStreamFp, nanos: DispatchTime.now().uptimeNanoseconds &- probeStarted) }
+        return try syncRead { db in
             // Every sub-select is COUNT/COALESCE(MAX(...), 0), so each column is non-null and the aggregate
             // query always returns exactly one row — same idiom as `analysisFingerprint` above.
             guard let row = try Row.fetchOne(db, sql: """
@@ -277,7 +287,7 @@ extension WhoopStore {
                   (SELECT COUNT(*) FROM ppgHrSample WHERE deviceId = :d AND ts >= :f AND ts <= :t) AS pc,
                   (SELECT COALESCE(MAX(ts), 0) FROM ppgHrSample WHERE deviceId = :d AND ts >= :f AND ts <= :t) AS pm,
                   rr.rc AS rc, rr.rm AS rm, rr.w5 AS w5, rr.w7 AS w7,
-                  EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :d AND srcChannel IN (5, 6, 7)) AS w5owner,
+                  EXISTS(SELECT 1 FROM rrInterval WHERE +deviceId = :d AND srcChannel IN (5, 6, 7)) AS w5owner,
                   rr.w4h AS w4h,
                   COALESCE((SELECT QUOTE(brand) || ':' || QUOTE(model) FROM pairedDevice
                             WHERE id = :d), 'absent') AS registry,

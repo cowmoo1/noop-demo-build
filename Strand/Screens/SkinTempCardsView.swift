@@ -294,7 +294,9 @@ struct MenstrualCycleHomeCard: View {
     }
 
     var body: some View {
-        Group {
+        // Not a `Group`: hidden, it has no view for the `.task` below to run on, so saved history could never
+        // bring the card back.
+        AlwaysMounted {
             if shouldShow {
                 NoopCard(tint: StrandPalette.restColor) {
                     VStack(alignment: .leading, spacing: NoopMetrics.gap) {

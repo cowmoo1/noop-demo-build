@@ -48,6 +48,8 @@ object StoreProbeTally {
     private val ownerHrNanos = AtomicLong()
     private val gravityFpCalls = AtomicLong()
     private val gravityFpNanos = AtomicLong()
+    private val dayStreamFpCalls = AtomicLong()
+    private val dayStreamFpNanos = AtomicLong()
 
     /** Record one day-owner LOCKED-override lookup. Runs on every resolver call, ahead of any presence
      *  probe, and is counted separately because the first cut of this instrumentation counted only the
@@ -69,12 +71,19 @@ object StoreProbeTally {
         gravityFpNanos.addAndGet(nanos)
     }
 
+    /** Record one night's "did anything change" check, which a reused night pays too. */
+    fun recordDayStreamFp(nanos: Long) {
+        dayStreamFpCalls.incrementAndGet()
+        dayStreamFpNanos.addAndGet(nanos)
+    }
+
     /** Zero the counters at the start of a pass, so a line describes ONE pass and never accumulates across
      *  the back-to-back passes an offload storm is made of. */
     fun reset() {
         dayOwnerCalls.set(0); dayOwnerNanos.set(0)
         ownerHrCalls.set(0); ownerHrNanos.set(0)
         gravityFpCalls.set(0); gravityFpNanos.set(0)
+        dayStreamFpCalls.set(0); dayStreamFpNanos.set(0)
     }
 
     /** This pass's line, in the shared format. */
@@ -83,6 +92,7 @@ object StoreProbeTally {
             Triple("dayOwner", dayOwnerCalls.get(), dayOwnerNanos.get() / 1_000_000_000.0),
             Triple("ownerHr", ownerHrCalls.get(), ownerHrNanos.get() / 1_000_000_000.0),
             Triple("gravityFp", gravityFpCalls.get(), gravityFpNanos.get() / 1_000_000_000.0),
+            Triple("dayStreamFp", dayStreamFpCalls.get(), dayStreamFpNanos.get() / 1_000_000_000.0),
         )
     )
 

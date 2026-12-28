@@ -60,7 +60,8 @@ internal const val ANALYSIS_FINGERPRINT_SQL =
  * from ONE walk (the `rr` derived table): each needs `srcChannel` or `tsSuspect`, which the key index does not
  * hold, so as five sub-selects every beat in the window paid its table lookup up to five times (44% of a warm
  * re-score's CPU on a 54-hour WHOOP 5 window). Same values; `Whoop5RRSqliteTest` compares it with the five
- * sub-selects it replaced. */
+ * sub-selects it replaced. `+deviceId` in ownerTagged keeps SQLite on `rrInterval_source_suspect`: through the
+ * key it reads every beat the owner ever banked before it can answer "none", once per night. */
 internal const val DAY_STREAM_FINGERPRINT_SQL =
     "SELECT 's4|' || " +
         "'p' || (SELECT COUNT(*) FROM ppgHrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
@@ -81,7 +82,7 @@ internal const val DAY_STREAM_FINGERPRINT_SQL =
         "'e' || (SELECT COUNT(*) FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
         "':' || (SELECT COALESCE(MAX(ts), 0) FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
         "'|w5' || rr.w5 || '|w7' || rr.w7 || '|w4h' || rr.w4h || " +
-        "'|ownerTagged' || EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND srcChannel IN (5, 6, 7)) || " +
+        "'|ownerTagged' || EXISTS(SELECT 1 FROM rrInterval WHERE +deviceId = :deviceId AND srcChannel IN (5, 6, 7)) || " +
         "'|registry' || COALESCE((SELECT QUOTE(brand) || ':' || QUOTE(model) FROM pairedDevice WHERE id = :deviceId), 'absent') " +
         "FROM (SELECT COUNT(CASE WHEN srcChannel IS NULL OR srcChannel <> 2 THEN 1 END) AS rc, " +
         "COALESCE(MAX(CASE WHEN srcChannel IS NULL OR srcChannel <> 2 THEN ts END), 0) AS rm, " +
@@ -197,7 +198,7 @@ internal const val FIRST_SCORABLE_WHOOP5_RR_SQL =
     SCORABLE_WHOOP5_CHANNELS + " AND (tsSuspect IS NULL OR tsSuspect <> 1)"
 
 internal const val HAS_WHOOP5_RR_SOURCE_SQL =
-    "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND srcChannel IN (5, 6, 7))"
+    "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE +deviceId = :deviceId AND srcChannel IN (5, 6, 7))"
 
 internal const val LEGACY_WHOOP5_RR_WITHHELD_SQL =
     "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId " +

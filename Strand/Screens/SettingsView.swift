@@ -2237,6 +2237,10 @@ struct SettingsView: View {
                 }
                 .buttonStyle(LiquidPressStyle())
                 .accessibilityLabel("Open Backup and Sync to a folder")
+
+                #if os(iOS)
+                StorageShrinkRow()
+                #endif
             }
         }
     }
