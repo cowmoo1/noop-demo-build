@@ -173,10 +173,19 @@ public enum AppleHealthAggregator {
 
     // MARK: - Sleep daily aggregation
 
+    private static func overlapKind(_ stage: SleepStage) -> SleepSpanOverlap.Kind {
+        switch stage {
+        case .asleepDeep, .asleepREM, .asleepCore, .awake: return .staged
+        case .asleepUnspecified: return .unstaged
+        case .inBed, .unknown: return .inBed
+        }
+    }
+
     /// Collapse sleep-stage intervals into per-night totals keyed by the **wake
     /// day** — the local civil day of each interval's `end`. Minutes are summed
     /// per stage; `asleep = core + deep + rem` (+ any legacy "asleep
-    /// unspecified" intervals, which Apple emitted before staged sleep).
+    /// unspecified" intervals, which Apple emitted before staged sleep). Time two sources both recorded
+    /// counts once (`SleepSpanOverlap`).
     public static func sleepDaily(
         _ intervals: [SleepStageInterval]
     ) -> [String: (asleep: Double, deep: Double, rem: Double, core: Double, awake: Double, inBed: Double)] {
@@ -185,8 +194,11 @@ public enum AppleHealthAggregator {
         }
         var byDay: [String: Night] = [:]
 
-        for iv in intervals {
-            let minutes = max(0, iv.end.timeIntervalSince(iv.start)) / 60.0
+        let counted = SleepSpanOverlap.seconds(intervals.map {
+            (start: $0.start.timeIntervalSince1970, end: $0.end.timeIntervalSince1970, kind: overlapKind($0.stage))
+        })
+        for (iv, seconds) in zip(intervals, counted) {
+            let minutes = seconds / 60.0
             // Wake day = local day of the interval end.
             let day = localDay(iv.end, tzOffsetMin: iv.tzOffsetMin)
             var n = byDay[day] ?? Night()

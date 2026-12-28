@@ -853,19 +853,39 @@ private class Aggregator {
 
     fun addSleep(stage: SleepStage, start: HealthDate, end: HealthDate, offsetMin: Int) {
         sawAnyRecord = true
-        val minutes = Math.max(0.0, (end.epoch - start.epoch)) / 60.0
-        val day = localDay(end.epoch, offsetMin) // wake day = local day of end
-        val a = acc(day)
-        when (stage) {
-            SleepStage.ASLEEP_DEEP -> a.deep += minutes
-            SleepStage.ASLEEP_REM -> a.rem += minutes
-            SleepStage.ASLEEP_CORE -> a.core += minutes
-            SleepStage.ASLEEP_UNSPECIFIED -> a.unspecified += minutes
-            SleepStage.AWAKE -> a.awake += minutes
-            SleepStage.IN_BED -> a.inBed += minutes
-            SleepStage.UNKNOWN -> { /* ignore */ }
+        val kind = when (stage) {
+            SleepStage.ASLEEP_DEEP, SleepStage.ASLEEP_REM, SleepStage.ASLEEP_CORE, SleepStage.AWAKE ->
+                SleepSpanOverlap.Kind.STAGED
+            SleepStage.ASLEEP_UNSPECIFIED -> SleepSpanOverlap.Kind.UNSTAGED
+            SleepStage.IN_BED, SleepStage.UNKNOWN -> SleepSpanOverlap.Kind.IN_BED
         }
-        a.hasSleep = true
+        val day = localDay(end.epoch, offsetMin) // wake day = local day of end
+        acc(day).hasSleep = true
+        sleepSpans += SleepSpanOverlap.Span(start.epoch, end.epoch, kind)
+        sleepOwners += stage to day
+    }
+
+    private val sleepSpans = ArrayList<SleepSpanOverlap.Span>()
+    private val sleepOwners = ArrayList<Pair<SleepStage, String>>()
+
+    /** Added up at the end, because time two sources both recorded counts once ([SleepSpanOverlap]). */
+    private fun foldSleep() {
+        val counted = SleepSpanOverlap.seconds(sleepSpans)
+        sleepOwners.forEachIndexed { i, (stage, day) ->
+            val a = acc(day)
+            val minutes = counted[i] / 60.0
+            when (stage) {
+                SleepStage.ASLEEP_DEEP -> a.deep += minutes
+                SleepStage.ASLEEP_REM -> a.rem += minutes
+                SleepStage.ASLEEP_CORE -> a.core += minutes
+                SleepStage.ASLEEP_UNSPECIFIED -> a.unspecified += minutes
+                SleepStage.AWAKE -> a.awake += minutes
+                SleepStage.IN_BED -> a.inBed += minutes
+                SleepStage.UNKNOWN -> { /* ignore */ }
+            }
+        }
+        sleepSpans.clear()
+        sleepOwners.clear()
     }
 
     fun addWorkout(sport: String, durationS: Double?, distanceM: Double?, energyKcal: Double?, avgHr: Double?, maxHr: Double?, start: HealthDate, end: HealthDate) {
@@ -883,7 +903,7 @@ private class Aggregator {
     }
 
     /** Finalize per-day aggregates, sorted ascending by day. */
-    fun finishDays(): List<DailyAgg> = byDay.entries
+    fun finishDays(): List<DailyAgg> = byDay.also { foldSleep() }.entries
         .map { (day, a) ->
             DailyAgg(
                 day = day,

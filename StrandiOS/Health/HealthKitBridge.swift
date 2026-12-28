@@ -1549,8 +1549,19 @@ final class HealthKitBridge: ObservableObject {
             let q = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
                 var asleep: [String: Double] = [:], deep: [String: Double] = [:]
                 var rem: [String: Double] = [:], core: [String: Double] = [:]
-                for case let s as HKCategorySample in samples ?? [] {
-                    let mins = s.endDate.timeIntervalSince(s.startDate) / 60
+                // Another app's copy of the same night must not make it twice as long.
+                let staged: Set<Int> = [HKCategoryValueSleepAnalysis.asleepDeep.rawValue,
+                                        HKCategoryValueSleepAnalysis.asleepREM.rawValue,
+                                        HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                                        HKCategoryValueSleepAnalysis.awake.rawValue]
+                let sleeps = (samples ?? []).compactMap { $0 as? HKCategorySample }
+                    .filter { $0.value != HKCategoryValueSleepAnalysis.inBed.rawValue }
+                let counted = SleepSpanOverlap.seconds(sleeps.map {
+                    (start: $0.startDate.timeIntervalSince1970, end: $0.endDate.timeIntervalSince1970,
+                     kind: staged.contains($0.value) ? .staged : .unstaged)
+                })
+                for (s, seconds) in zip(sleeps, counted) {
+                    let mins = seconds / 60
                     let day = HealthKitBridge.dayString(s.endDate)
                     switch s.value {
                     case HKCategoryValueSleepAnalysis.asleepDeep.rawValue:

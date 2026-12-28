@@ -81,6 +81,18 @@ final class BatterySpacingTests: XCTestCase {
         XCTAssertTrue(gate.shouldScan(.newData, onScreen: true, now: start - 86_400))
     }
 
+    // MARK: - Step calibration
+
+    func testOldDaysAreCheckedForNewMotionAFewTimesADayAndRecentOnesAlways() {
+        let recent = StepsMotionRecheck.recentDays - 1, old = StepsMotionRecheck.recentDays
+        XCTAssertFalse(StepsMotionRecheck.canSkip(daysAgo: recent, checkedAt: start, now: start + 60))
+        XCTAssertFalse(StepsMotionRecheck.canSkip(daysAgo: old, checkedAt: nil, now: start), "never checked")
+        XCTAssertTrue(StepsMotionRecheck.canSkip(daysAgo: old, checkedAt: start, now: start + 60))
+        XCTAssertFalse(StepsMotionRecheck.canSkip(daysAgo: old, checkedAt: start,
+                                                  now: start + StepsMotionRecheck.interval))
+        XCTAssertFalse(StepsMotionRecheck.canSkip(daysAgo: old, checkedAt: start, now: start - 60))
+    }
+
     // MARK: - Strap log
 
     func testAnUnchangedNightPrintsOnceADayAndAChangedOneAtOnce() {

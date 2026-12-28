@@ -95,6 +95,8 @@ final class IntelligenceEngine: ObservableObject {
     /// In-memory and per-process exactly like `dayScanCache`; see `StepsMotionCache` for why this one needs
     /// no config signature. Pruned to the calibration window each pass so it cannot grow without bound.
     private var stepsMotionCache: [String: (key: String, motion: Double)] = [:]
+    /// When each day older than `StepsMotionRecheck.recentDays` last had its motion checked for new rows.
+    private var stepsMotionCheckedAt: [String: Date] = [:]
     /// The scoring-config signature the `dayScanCache` entries were produced under (profile / baselines1 /
     /// tz / sleep need+consistency / habitual midsleep / stager toggles). Those feed `analyzeDay` but are
     /// pass-global, not in the per-day key, so when the current pass's signature differs every cached scan is
@@ -2790,8 +2792,9 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
         let inStepsMotionCache = stepsMotionCache
-        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine):
-            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String) =
+        let inStepsMotionCheckedAt = stepsMotionCheckedAt
+        let (refStepsByDay, motionByDay, updatedStepsMotionCache, updatedStepsMotionCheckedAt, stepsMotionLogLine):
+            ([String: Double], [String: Double], [String: (key: String, motion: Double)], [String: Date], String) =
             await Task.detached(priority: .utility) {
             // Phone reference steps per day, from the apple-health daily rows (steps > 0 only).
             // #693: read `appleDaily`, NOT `dailyMetrics`. Apple-Health import writes the phone step count into
@@ -2811,6 +2814,8 @@ final class IntelligenceEngine: ObservableObject {
             // hit replaces a read capped at 200,000 rows with one that returns a single row.
             var motion: [String: Double] = [:]
             var motionCacheLocal = inStepsMotionCache
+            var checkedAt = inStepsMotionCheckedAt
+            let checkTime = Date()
             var motionReused = 0
             var motionFolded = 0
             var motionWindow: Set<String> = []
@@ -2822,6 +2827,12 @@ final class IntelligenceEngine: ObservableObject {
                 let owner = await Self.resolveDayOwner(day: dayKey, from: dayMid, to: dayEnd, store: store,
                                                        devices: regDevices, activeId: regActiveId,
                                                        registry: registry, fallbackDeviceId: stepsFallbackId)
+                if let cached = motionCacheLocal[dayKey], cached.key.hasPrefix(owner + "|"),
+                   StepsMotionRecheck.canSkip(daysAgo: off, checkedAt: checkedAt[dayKey], now: checkTime) {
+                    motionReused += 1
+                    if cached.motion > 0 { motion[dayKey] = cached.motion }
+                    continue
+                }
                 // A witness that could not be READ is not a witness. `(0, 0)` would be indistinguishable
                 // from a genuinely empty day, so a failed aggregate could serve a stale zero for a day that
                 // has since gained gravity. On a nil fingerprint the cache is bypassed in both directions:
@@ -2829,6 +2840,7 @@ final class IntelligenceEngine: ObservableObject {
                 let fp = try? await store.gravityFingerprint(deviceId: owner, from: dayMid, to: dayEnd)
                 let key = fp.map { StepsMotionCache.cacheKey(owner: owner, gravityCount: $0.count,
                                                              gravityMaxTs: $0.maxTs) }
+                if fp != nil { checkedAt[dayKey] = checkTime }
                 let m: Double
                 if let key, let cached = motionCacheLocal[dayKey], cached.key == key {
                     m = cached.motion
@@ -2856,9 +2868,11 @@ final class IntelligenceEngine: ObservableObject {
             motionCacheLocal = motionCacheLocal.filter { motionWindow.contains($0.key) }
             let motionLog = StepsMotionCache.logLine(reused: motionReused, folded: motionFolded,
                                                      size: motionCacheLocal.count)
-            return (refSteps, motion, motionCacheLocal, motionLog)
+            checkedAt = checkedAt.filter { motionWindow.contains($0.key) }
+            return (refSteps, motion, motionCacheLocal, checkedAt, motionLog)
         }.value
         stepsMotionCache = updatedStepsMotionCache
+        stepsMotionCheckedAt = updatedStepsMotionCheckedAt
         // Write the pruned cache back, only when it moved. `serialize` renders sorted, so a pass that reused
         // every day produces the string already stored and skips the write entirely.
         let stepsMotionPayload = StepsMotionCache.serialize(stepsMotionCache)

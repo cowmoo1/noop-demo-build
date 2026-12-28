@@ -266,6 +266,12 @@ final class AppleHealthAggregatorTests: XCTestCase {
         let start = Fixtures.utc(2024, 3, 11, 23, 30, 0)
         let end = Fixtures.utc(2024, 3, 12, 0, 30, 0) // 60 min, wakes on the 12th
         let m = AppleHealthAggregator.sleepDaily([sleep(.asleepCore, from: start, to: end)])
+        // The same night from a second source, and a bare "asleep" that runs an hour longer.
+        let twice = AppleHealthAggregator.sleepDaily([
+            sleep(.asleepUnspecified, from: start, to: end.addingTimeInterval(3_600)),
+            sleep(.asleepCore, from: start, to: end), sleep(.asleepCore, from: start, to: end)])
+        XCTAssertEqual(twice.values.map(\.core).reduce(0, +), m.values.map(\.core).reduce(0, +), accuracy: 1e-6)
+        XCTAssertEqual(twice.values.map(\.asleep).reduce(0, +), m.values.map(\.asleep).reduce(0, +) + 60, accuracy: 1e-6)
         XCTAssertNil(m["2024-03-11"])
         XCTAssertEqual(m["2024-03-12"]!.core, 60, accuracy: 1e-9)
     }
