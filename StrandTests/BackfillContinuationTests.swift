@@ -428,6 +428,24 @@ final class BackfillContinuationTests: XCTestCase {
             consecutiveCount: 0))
     }
 
+    /// A strap in range is emptied every couple of minutes. Reaching the present ends it; the next event syncs.
+    func testStopsOnceTheSessionReachedThePresent() {
+        func goesOn(newestOffloaded: Int?) -> Bool {
+            BackfillContinuation.shouldAutoContinue(
+                stillConnected: true, strapNewestTs: wallNow - 40, ourFrontierTs: wallNow - 1,
+                wallNowUnix: wallNow, persistedSensorRows: true, newestOffloadedTs: newestOffloaded,
+                lastTrimAdvanced: true, consecutiveCount: 0)
+        }
+        XCTAssertFalse(goesOn(newestOffloaded: wallNow - 40))
+        XCTAssertFalse(goesOn(newestOffloaded: wallNow - 300))
+        // Live heart rate keeps the frontier at the present while days of history still wait on the strap.
+        XCTAssertTrue(goesOn(newestOffloaded: wallNow - 2 * 86_400))
+        XCTAssertTrue(goesOn(newestOffloaded: wallNow - 301))
+        // A strap whose clock was reset hands over records from another year: not the present either.
+        XCTAssertTrue(goesOn(newestOffloaded: wallNow - 500 * 86_400))
+        XCTAssertTrue(goesOn(newestOffloaded: nil))
+    }
+
     // MARK: - #1598 clock-correlation family gate
 
     /// A 5/MG must never chase or DERIVE a GET_CLOCK correlation: its records already carry real-unix

@@ -77,9 +77,12 @@ enum RescoreBackgroundScheduler {
     /// the deferral path, so repeated deferrals cannot keep a stale debt looking fresh.
     static let lastAttemptStartedAtKey = "noop.rescoreLastAttemptStartedAt"
 
+    /// 0 if none was ever recorded.
+    static var lastAttemptStartedAt: Double { UserDefaults.standard.double(forKey: lastAttemptStartedAtKey) }
+
     /// Seconds since the last pass started, nil if none was ever recorded.
     static var secondsSinceLastAttempt: Double? {
-        let started = UserDefaults.standard.double(forKey: lastAttemptStartedAtKey)
+        let started = lastAttemptStartedAt
         return started > 0 ? Date().timeIntervalSince1970 - started : nil
     }
 

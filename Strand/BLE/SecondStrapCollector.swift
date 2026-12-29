@@ -107,12 +107,16 @@ final class SecondStrapCollector: ObservableObject {
     private let live: LiveState
     private let registry: DeviceRegistry
     private let isBusy: () -> Bool
+    /// Runs after a visit that reached the strap, once the main strap has the link back.
+    private let visited: () async -> Void
     private let finder = StrapFinder()
     private var visit: Task<Void, Never>?
     private var readySince: Date?
     private var cancellables: Set<AnyCancellable> = []
 
-    init(ble: BLEManager, live: LiveState, registry: DeviceRegistry, isBusy: @escaping () -> Bool) {
+    init(ble: BLEManager, live: LiveState, registry: DeviceRegistry, isBusy: @escaping () -> Bool,
+         visited: @escaping () async -> Void = {}) {
+        self.visited = visited
         self.ble = ble
         self.live = live
         self.registry = registry
@@ -236,6 +240,7 @@ final class SecondStrapCollector: ObservableObject {
         let found = await finder.find(uuid, service: Self.model(of: strap).scanService, timeout: 20)
         guard found else {
             message = "\(name) wasn't found nearby."
+            note("not found nearby")
             return
         }
         // Things can change during the scan.
@@ -301,18 +306,31 @@ final class SecondStrapCollector: ObservableObject {
         await ble.endStrapVisit(peripheralId: mainUUID, deviceId: main.id, model: Self.model(of: main))
         // The visit's connect is not a connect of the active row, so nothing else stamps this strap as seen:
         // without this the Devices card kept the pairing-day "Last seen" while its history kept arriving.
-        if connectedAt != nil { registry.touchLastSeen(strap.id) }
+        if connectedAt != nil {
+            registry.touchLastSeen(strap.id)
+            await visited()
+        }
 
         if completed {
             UserDefaults.standard.set(Date(), forKey: Self.collectedKey(strap.id))
             message = "Collected from \(name)."
+            note("collected")
         } else if interrupted {
             message = "Collection from \(name) was stopped."
+            note("visit stopped early")
         } else if connectedAt == nil {
             message = "Couldn't connect to \(name)."
+            note("found, but it did not connect")
         } else {
             message = "\(name) didn't finish. NOOP will try again."
+            note("did not finish, will try again")
         }
+    }
+
+    /// How a visit went, in the strap log. The screen only holds the last one, and without the strap's name
+    /// because logs get shared.
+    private func note(_ outcome: String) {
+        live.append(log: "[\(AppModel.logTimeFormatter.string(from: Date()))] Second strap: \(outcome)")
     }
 }
 

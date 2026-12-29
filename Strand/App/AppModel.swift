@@ -76,6 +76,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var deviceRegistry: DeviceRegistry?
     /// Collects stored history from paired WHOOPs other than the active one.
     @Published private(set) var secondStrap: SecondStrapCollector?
+    /// When a finished sync last refreshed everything that shows its data.
+    private var lastPostSyncRefresh: Date?
     /// Runs exactly one device's live BLE at a time. DORMANT whenever WHOOP is active (the default and
     /// every no-strap case): it only acts when a non-WHOOP generic strap becomes the active device,
     /// pausing WHOOP and running the isolated `StandardHRSource`. nil until wired (post store-open).
@@ -685,7 +687,8 @@ final class AppModel: ObservableObject {
         }
         self.sourceCoordinator = coordinator
         let second = SecondStrapCollector(ble: ble, live: live, registry: registry,
-                                          isBusy: { [weak self] in self?.activeWorkout != nil })
+                                          isBusy: { [weak self] in self?.activeWorkout != nil },
+                                          visited: { [weak self] in await self?.checkOtherStrapBatteries() })
         second.start()
         self.secondStrap = second
         bindOuraFeatureStatusMirror()
@@ -776,8 +779,15 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshAfterCompletedBackfill() async {
-        live.append(log: "Backfill: refreshing dashboard cache from completed sync")
-        await repo.refresh(days: 120)
+        let refreshes = RescoreBackgroundPolicy.refreshesAfterSync(
+            isBackground: RescoreBackgroundScheduler.isBackgrounded,
+            secondsSinceRefresh: lastPostSyncRefresh.map { Date().timeIntervalSince($0) })
+        if refreshes {
+            lastPostSyncRefresh = Date()
+            live.append(log: "Backfill: refreshing dashboard cache from completed sync")
+            await repo.refresh(days: 120)
+        }
+        let passBefore = RescoreBackgroundScheduler.lastAttemptStartedAt
         // Score the freshly-offloaded raw data RIGHT NOW rather than waiting for the next 15-minute
         // analyzeRecent tick , otherwise a just-synced night's Charge / Effort / Rest can take up to
         // 15 minutes to appear on a strap-only (no-import) dashboard. analyzeRecent no-ops if a tick is
@@ -798,6 +808,8 @@ final class AppModel: ObservableObject {
                                              log: { [live] line in live.append(log: line) }) {
             await intelligence.analyzeRecent(skipIfUnchanged: true)
         }
+        // New scores always go out; without any, the widget and Apple Health can wait for the next refresh.
+        guard refreshes || RescoreBackgroundScheduler.lastAttemptStartedAt != passBefore else { return }
         await refreshV5Signals()
         #if os(iOS)
         // #980: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a
@@ -1717,6 +1729,7 @@ final class AppModel: ObservableObject {
     /// staleness window. The window is its own connectivity test. Kotlin twin: `StaleBatteryWorker`.
     @MainActor
     func checkStrapNotSeen() async {
+        await checkOtherStrapBatteries()
         guard let last = await repo.latestBattery() else { return }
         BatteryNotifier.onStrapNotSeen(
             lastSocPct: last.soc.map { Int($0.rounded()) },
@@ -1725,6 +1738,17 @@ final class AppModel: ObservableObject {
             nowSec: Int(Date().timeIntervalSince1970),
             connected: false,
             enabled: behavior.batteryAlerts)
+    }
+
+    /// The straps NOOP collects from besides the active one, each judged on its own readings.
+    func checkOtherStrapBatteries() async {
+        guard behavior.batteryAlerts, let second = secondStrap, second.enabled else { return }
+        for strap in second.others {
+            guard let last = await repo.latestBattery(of: strap.id), let soc = last.soc else { continue }
+            BatteryNotifier.onOtherStrap(id: strap.id, name: strap.displayName, pct: Int(soc.rounded()),
+                                         ts: last.ts, charging: last.charging,
+                                         now: Int(Date().timeIntervalSince1970))
+        }
     }
 
     func applySmartAlarm() {

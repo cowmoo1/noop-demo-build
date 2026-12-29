@@ -37,6 +37,19 @@ final class BatterySpacingTests: XCTestCase {
         XCTAssertTrue(RescoreBackgroundScheduler.isRescoreOwed)
     }
 
+    // MARK: - After a sync
+
+    func testBackgroundSyncsShareOneRefresh() {
+        func refreshes(_ background: Bool, _ since: Double?) -> Bool {
+            RescoreBackgroundPolicy.refreshesAfterSync(isBackground: background, secondsSinceRefresh: since)
+        }
+        XCTAssertTrue(refreshes(false, 1), "someone is looking at the screen")
+        XCTAssertTrue(refreshes(true, nil))
+        XCTAssertFalse(refreshes(true, 90))
+        XCTAssertTrue(refreshes(true, 600))
+        XCTAssertTrue(refreshes(true, -5), "a clock set back must not stop them")
+    }
+
     // MARK: - Workout card
 
     private let start = Date(timeIntervalSince1970: 1_790_000_000)

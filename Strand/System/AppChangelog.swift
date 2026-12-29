@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.2.11"
+    static let currentVersion = "12.2.12"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,18 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.2.12",
+            title: "Your second strap speaks up",
+            date: "December 2026",
+            items: [
+                "**Second strap battery.** NOOP now warns you when your other strap is running low, and once more if it goes quiet after that. Before, it could run flat without a word.",
+                "**Fewer syncs.** After catching up with your strap, NOOP used to start another sync straight away, often for nothing. It now stops when it has everything. A real backlog still downloads in one go.",
+                "**Quieter in the background.** With the screen off, Today, the widgets and Apple Health update at most every ten minutes, or as soon as there are new scores.",
+                "**Today counts both straps.** Hours only your second strap recorded now count towards today, not just once the day is over.",
+                "**Strap log.** It says how each visit to your second strap went.",
+            ]
+        ),
         Release(
             version: "12.2.11",
             title: "Easier on your battery, and a smaller database",

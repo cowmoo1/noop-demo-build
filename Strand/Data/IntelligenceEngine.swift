@@ -1472,7 +1472,13 @@ final class IntelligenceEngine: ObservableObject {
                                                                  dayLo: dayMid, dayHi: dayEnd, ts: { $0.ts }) {
                     dayHr = slice
                 } else {
-                    dayHr = (try? await store.hrSamples(deviceId: owner, from: dayMid, to: dayEnd, limit: 200_000)) ?? []
+                    // Filled like the night above, or an evening only the other strap recorded counts for nothing
+                    // until tomorrow.
+                    var lists = [(try? await store.hrSamples(deviceId: owner, from: dayMid, to: dayEnd, limit: 200_000)) ?? []]
+                    for id in gapFillIds {
+                        lists.append((try? await store.hrSamples(deviceId: id, from: dayMid, to: dayEnd, limit: 200_000)) ?? [])
+                    }
+                    dayHr = StreamGapFill.fill(lists) { $0.ts }
                 }
                 let daySteps: [StepSample]
                 if let slice = AnalyticsEngine.daySliceFromNight(steps, nightLo: from, nightHi: to,
@@ -1491,7 +1497,11 @@ final class IntelligenceEngine: ObservableObject {
                                                                  dayLo: dayMid, dayHi: dayEnd, ts: { $0.ts }) {
                     dayGrav = slice
                 } else {
-                    dayGrav = (try? await store.gravitySamples(deviceId: owner, from: dayMid, to: dayEnd, limit: 200_000)) ?? []
+                    var lists = [(try? await store.gravitySamples(deviceId: owner, from: dayMid, to: dayEnd, limit: 200_000)) ?? []]
+                    for id in gapFillIds {
+                        lists.append((try? await store.gravitySamples(deviceId: id, from: dayMid, to: dayEnd, limit: 200_000)) ?? [])
+                    }
+                    dayGrav = StreamGapFill.fill(lists) { $0.ts }
                 }
 
                 // CONSUME (#531 / #175): the strap's OWN band sleep_state for the night window as timestamped

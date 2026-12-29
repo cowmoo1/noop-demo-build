@@ -124,6 +124,68 @@ enum BatteryNotifier {
         }
     }
 
+    /// When a strap other than the active one needs charging.
+    ///
+    /// Its readings are kept out of everything above on purpose, because those describe the main strap. That
+    /// left it with no warning at all: one ran from 15% to empty in a day and then lay flat for almost four.
+    /// It is only heard from every few hours, so the crossings are judged on its last stored reading, and a
+    /// longer silence after a low one is worth a second word.
+    enum OtherStrapPolicy {
+        /// Visits are three hours apart and one can fail, so silence means something only after several.
+        static let staleAfterSeconds = 12 * 3_600
+        /// A strap put away weeks ago is not news.
+        static let forgottenAfterSeconds = 7 * 86_400
+
+        struct Gate: Codable, Equatable {
+            var low = false
+            var critical = false
+            var staleTs: Int?
+        }
+
+        enum Warning: Equatable { case low, notSeen(ageSeconds: Int) }
+
+        static func evaluate(pct: Int, ts: Int, charging: Bool?, now: Int, gate: Gate) -> (Warning?, Gate) {
+            var next = gate
+            let age = now - ts
+            guard age < forgottenAfterSeconds else { return (nil, gate) }
+            if age >= staleAfterSeconds {
+                let stale = StaleBatteryAlertPolicy.evaluate(
+                    lastSocPct: pct, lastTsSec: ts, lastCharging: charging, nowSec: now, connected: false,
+                    alertedForTs: gate.staleTs, staleAfterSeconds: staleAfterSeconds)
+                guard stale.fire else { return (nil, gate) }
+                next.staleTs = ts
+                return (.notSeen(ageSeconds: stale.ageSeconds), next)
+            }
+            let low = BatteryAlertPolicy.evaluate(pct: pct, charging: charging,
+                                                  lowAlerted: gate.low, fullAlerted: true)
+            let critical = BatteryEstimator.criticalAlert(pct: pct, charging: charging, alerted: gate.critical)
+            next.low = low.newLowAlerted
+            next.critical = critical.newAlerted
+            return (low.fireLow || critical.fire ? .low : nil, next)
+        }
+    }
+
+    private static func otherStrapKey(_ id: String) -> String { "behavior.batteryOtherStrap.\(id)" }
+
+    /// Judge another strap's last stored reading. Safe to call as often as liked.
+    static func onOtherStrap(id: String, name: String, pct: Int, ts: Int, charging: Bool?, now: Int) {
+        let d = UserDefaults.standard
+        let gate = d.data(forKey: otherStrapKey(id))
+            .flatMap { try? JSONDecoder().decode(OtherStrapPolicy.Gate.self, from: $0) } ?? .init()
+        let (warning, next) = OtherStrapPolicy.evaluate(pct: pct, ts: ts, charging: charging, now: now, gate: gate)
+        if next != gate { d.set(try? JSONEncoder().encode(next), forKey: otherStrapKey(id)) }
+        guard let warning else { return }
+        let body: String
+        switch warning {
+        case .low:
+            body = String(localized: "\(pct)% left. Charge it so it keeps recording.")
+        case .notSeen(let age):
+            body = String(localized: "\(pct)% when NOOP last heard from it, \(StaleBatteryAlertPolicy.ageLabel(age)) ago. Charge it before tonight.")
+        }
+        post(identifier: "battery-other-\(id)", title: String(localized: "\(name) battery is low"), body: body,
+             interruptionLevel: .timeSensitive)
+    }
+
     /// Ask up front (called when the user enables the alerts) so the system dialog appears at a
     /// predictable moment, not on the first low-battery crossing.
     static func requestAuthorization() {

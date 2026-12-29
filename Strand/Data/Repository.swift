@@ -1224,6 +1224,12 @@ final class Repository: ObservableObject {
         return try? await store.latestBattery(deviceId: deviceId)
     }
 
+    /// The same for one named strap, which need not be the active one.
+    func latestBattery(of id: String) async -> (ts: Int, soc: Double?, charging: Bool?)? {
+        guard let store = await ensureStore() else { return nil }
+        return try? await store.latestBattery(deviceId: id)
+    }
+
     /// The HR fingerprint over the UNION `hrSamples(from:to:limit:)` reads, as one opaque string.
     ///
     /// A fingerprint narrower than the read it guards is worse than none: it would let a caller reuse a

@@ -146,4 +146,15 @@ enum RescoreBackgroundPolicy {
     static func holdsQueuedPass(isBackground: Bool, queuedByOffloadsOnly: Bool) -> Bool {
         isBackground && queuedByOffloadsOnly
     }
+
+    static let backgroundRefreshSeconds: Double = 10 * 60
+
+    /// Whether a finished sync should reload Today, the widgets and Apple Health.
+    ///
+    /// A connected strap finishes one every minute or two all night: 316 reloads in six hours on one phone,
+    /// with the screen off, while the scores they show change at most every half hour.
+    static func refreshesAfterSync(isBackground: Bool, secondsSinceRefresh: Double?) -> Bool {
+        guard isBackground, let elapsed = secondsSinceRefresh, elapsed >= 0 else { return true }
+        return elapsed >= backgroundRefreshSeconds
+    }
 }

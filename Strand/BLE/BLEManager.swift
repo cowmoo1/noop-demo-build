@@ -422,6 +422,7 @@ struct BackfillContinuation {
                                    ourFrontierTs: Int?,
                                    wallNowUnix: Int,
                                    persistedSensorRows: Bool = false,
+                                   newestOffloadedTs: Int? = nil,
                                    lastTrimAdvanced: Bool,
                                    consecutiveCount: Int,
                                    maxAutoContinues: Int = defaultMaxAutoContinues,
@@ -464,6 +465,11 @@ struct BackfillContinuation {
         // PAST-epoch case 2b exists for (#451) reads BEHIND the frontier, never future-dated, so it
         // falls through untouched below.
         if futureDated { return false }
+        // The strap hands records over oldest first, so a session that reached the present has emptied it.
+        // Without this every ordinary sync of a strap in range was followed at once by another: 247 of 390 in
+        // one night, over half of them empty. Our own frontier cannot answer it: live heart rate keeps that at
+        // the present however much history is still waiting.
+        if let t = newestOffloadedTs, abs(wallNowUnix - t) <= behindGapSeconds { return false }
         // 2b (#451): GET_DATA_RANGE's "newest" can read a STALE / wrong-epoch value — a strap that was
         // fully discharged (or carries a previous owner's history) banks records across multiple clock
         // epochs, and the data-range "newest" can latch an OLD one (e.g. 2024 when the real newest is 2026).
@@ -2956,6 +2962,7 @@ public final class BLEManager: NSObject, ObservableObject {
         // never a fresh `backfiller.sessionRowsPersisted` re-read that a re-kicked session / trailing frames
         // could have mutated across the offload boundary.
         let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
+        let newestOffloadedTs = backfiller?.sessionNewestSavedTs
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
         if reason == "HISTORY_COMPLETE" {
@@ -3165,7 +3172,8 @@ public final class BLEManager: NSObject, ObservableObject {
             // Snapshotting `> 0` = the auto-continue can't disagree with the empty verdict, and a dup-only
             // re-offload (0 new rows) stops instead of spinning on already-synced data.
             maybeAutoContinueBackfill(trimAdvanced: trimAdvanced,
-                                      persistedSensorRows: persistedSensorRows)
+                                      persistedSensorRows: persistedSensorRows,
+                                      newestOffloadedTs: newestOffloadedTs)
         }
     }
 
@@ -3180,7 +3188,8 @@ public final class BLEManager: NSObject, ObservableObject {
     /// `trimAdvanced` is the spin-detector signal computed in exitBackfilling (did this session move the
     /// trim cursor vs the previous one) — passed in because exitBackfilling has already advanced
     /// `lastSessionEndTrim` past the comparison point by the time this Task runs.
-    private func maybeAutoContinueBackfill(trimAdvanced: Bool, persistedSensorRows: Bool) {
+    private func maybeAutoContinueBackfill(trimAdvanced: Bool, persistedSensorRows: Bool,
+                                           newestOffloadedTs: Int?) {
         // Cheap pre-checks first (no Task if we already know we won't continue): still connected, under
         // the cap, and the trim moved. The frontier read only happens when those already hold.
         guard state.connected, state.bonded else { return }
@@ -3228,6 +3237,7 @@ public final class BLEManager: NSObject, ObservableObject {
                 ourFrontierTs: frontier,
                 wallNowUnix: wallNow,
                 persistedSensorRows: persistedSensorRows,
+                newestOffloadedTs: newestOffloadedTs,
                 lastTrimAdvanced: trimAdvanced,
                 consecutiveCount: count) else {
                 // #1012: name the stop honestly when the future-clock gate is what ended the chain —

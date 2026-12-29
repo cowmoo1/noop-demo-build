@@ -513,6 +513,27 @@ class BackfillContinuationTest {
         )
     }
 
+    /** Twin of Swift `testStopsOnceTheSessionReachedThePresent`. */
+    @Test
+    fun stopsOnceTheSessionReachedThePresent() {
+        fun goesOn(newestOffloaded: Long?) = WhoopBleClient.shouldAutoContinue(
+            stillConnected = true,
+            strapNewestTs = wallNow - 40L,
+            ourFrontierTs = wallNow - 1L,
+            wallNowUnix = wallNow,
+            lastTrimAdvanced = true,
+            consecutiveCount = 0,
+            persistedSensorRows = true,
+            newestOffloadedTs = newestOffloaded,
+        )
+        assertFalse(goesOn(wallNow - 40L))
+        assertFalse(goesOn(wallNow - 300L))
+        assertTrue(goesOn(wallNow - 2L * 86_400L))
+        assertTrue(goesOn(wallNow - 301L))
+        assertTrue(goesOn(wallNow - 500L * 86_400L))
+        assertTrue(goesOn(null))
+    }
+
     // ---- #1598 clock-correlation family gate ----
 
     /**
