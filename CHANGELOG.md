@@ -17,6 +17,18 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## 12.2.13: What's New follows the shipped version
+
+- **Update notes.** Android's What's New version now matches the app build, so the release notes
+  appear after updating and show the correct current version.
+
+## 12.2.12: Fewer unnecessary syncs
+
+- **Backfill.** Android now stops requesting more strap history once its newest saved record is
+  within five minutes of the present, while a real backlog continues to download.
+
+---
+
 ## 12.0.0: Today your way, heart rate any app can read, and Italian (all platforms)
 
 A major release about choice and about honesty. Today can be drawn two different ways, a WHOOP 4.0 can

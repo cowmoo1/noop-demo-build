@@ -12,8 +12,57 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import i18n_audit as ia
+
+
+class ConsoleEncodingTests(unittest.TestCase):
+    def test_windows_console_is_configured_for_unicode_findings(self):
+        class Stream:
+            def __init__(self):
+                self.settings = None
+
+            def reconfigure(self, **settings):
+                self.settings = settings
+
+        stdout = Stream()
+        stderr = Stream()
+        with patch.object(ia.sys, "platform", "win32"), \
+                patch.object(ia.sys, "stdout", stdout), \
+                patch.object(ia.sys, "stderr", stderr):
+            ia.configure_console_output()
+
+        expected = {"encoding": "utf-8", "errors": "backslashreplace"}
+        self.assertEqual(expected, stdout.settings)
+        self.assertEqual(expected, stderr.settings)
+
+    def test_non_windows_console_is_left_alone(self):
+        class Stream:
+            def reconfigure(self, **_settings):
+                raise AssertionError("unexpected console reconfiguration")
+
+        with patch.object(ia.sys, "platform", "linux"), \
+                patch.object(ia.sys, "stdout", Stream()), \
+                patch.object(ia.sys, "stderr", Stream()):
+            ia.configure_console_output()
+
+
+class GitBasePathTests(unittest.TestCase):
+    def test_base_reader_uses_git_compatible_forward_slashes(self):
+        result = SimpleNamespace(returncode=0, stdout="base file")
+        with patch.object(ia.subprocess, "run", return_value=result) as run:
+            text = ia.ref_reader("origin/main")(
+                ia.ROOT / "Strand" / "Data" / "BackupProgress.swift"
+            )
+
+        self.assertEqual("base file", text)
+        self.assertEqual(
+            "origin/main:Strand/Data/BackupProgress.swift",
+            run.call_args.args[0][2],
+        )
+        self.assertEqual("utf-8", run.call_args.kwargs["encoding"])
 
 
 def literals(text: str) -> list[str]:

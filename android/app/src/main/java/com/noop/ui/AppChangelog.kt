@@ -26,7 +26,7 @@ object AppChangelog {
      * Bump this when you add a release below. The "What's New" sheet shows automatically when the
      * stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
      */
-    const val CURRENT_VERSION = "12.2.2"
+    const val CURRENT_VERSION = "12.2.13"
 
     data class Release(
         val version: String,
@@ -37,6 +37,22 @@ object AppChangelog {
 
     /** Newest first. */
     val releases: List<Release> = listOf(
+        Release(
+            version = "12.2.13",
+            title = uiString(R.string.l10n_app_changelog_a_quick_fix_9cd2b7de),
+            date = "December 2026",
+            items = listOf(
+                "**What's New.** Android now tracks the shipped app version, so update notes appear after each release.",
+            ),
+        ),
+        Release(
+            version = "12.2.12",
+            title = uiString(R.string.android_app_changelog_fewer_syncs),
+            date = "December 2026",
+            items = listOf(
+                "**Fewer syncs.** After catching up with your strap, NOOP used to start another sync straight away, often for nothing. It now stops when it has everything. A real backlog still downloads in one go.",
+            ),
+        ),
         Release(
             version = "12.2.2",
             title = uiString(R.string.l10n_app_changelog_a_heart_summary_for_your_doctor_2d8a3ec1),

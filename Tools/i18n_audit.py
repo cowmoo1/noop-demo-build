@@ -1463,7 +1463,7 @@ def git_show(ref: str, rel_path: str) -> str | None:
     """File content at `ref`, or None if the path didn't exist there."""
     result = subprocess.run(
         ["git", "show", f"{ref}:{rel_path}"],
-        cwd=ROOT, capture_output=True, text=True,
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -1474,7 +1474,10 @@ def ref_reader(ref: str) -> Reader:
     added by the PR simply reads as empty at the base ref, which correctly
     counts its literals as new)."""
     def read(path: Path) -> str | None:
-        return git_show(ref, str(path.relative_to(ROOT)))
+        # `git show ref:path` accepts forward slashes on every platform. `str(Path)`
+        # emits backslashes on Windows, making every base lookup fail silently and
+        # turning all pre-existing Apple literals into apparent new regressions.
+        return git_show(ref, path.relative_to(ROOT).as_posix())
     return read
 
 
@@ -1751,6 +1754,16 @@ def catalog_summary() -> None:
         print(" ", line)
 
 
+def configure_console_output() -> None:
+    """Keep Unicode audit findings printable from Windows' legacy console encodings."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--platform", choices=["ios", "android", "all"], default="all")
@@ -1833,4 +1846,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    configure_console_output()
     sys.exit(main())
